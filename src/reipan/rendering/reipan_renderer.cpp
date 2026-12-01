@@ -449,7 +449,9 @@ struct DrawCommand
     float mvp[16];
     float model[16];
     /* GS alpha test, as the shader wants it: x = enable, y = reference in the
-     * shader's 0..1 alpha space, z = ATST comparison, w unused. */
+     * shader's 0..1 alpha space, z = ATST comparison, w = 1 when the texture
+     * carries the GS's raw texel alpha (GetTextureRawAlpha), which the sprite
+     * shader then tests unclamped. */
     float alpha_test[4];
     /* The rest of the GS draw environment, snapshotted when the draw was
      * queued.  Blend and depth-write are baked into the pipeline, so they pick
@@ -1096,6 +1098,11 @@ struct CaptureSlot
      * used as a scratch image -- rather than a picture of the whole window, so
      * a quad sampling it is not grown to the window the way a frame copy is. */
     bool image_space;
+    /* The logical frame (g_frame_index) that last captured into it or opened
+     * it as a work frame.  A read of its block in that same frame is the slot;
+     * a read in any other frame may be something else sharing the block (see
+     * IsVideoTex0()). */
+    unsigned long long written_frame = 0;
 };
 
 /* The live frame as drawn so far -- mechanism A's source, and the source of
@@ -1510,6 +1517,9 @@ float g_gs_alpha_test[4];
  * (ReiPan_RendererSet2dAlphaTest); see ReiPan_RendererSetGsTestRegister(). */
 float g_gs_alpha_test_raw[4];
 int g_2d_alpha_test_scope;
+/* Set by DrawTexturedQuadImpl() for the one quad it is queuing when that quad
+ * samples a raw-alpha texture; ApplyGsDrawEnv() marks it in alpha_test[3]. */
+bool g_quad_raw_alpha;
 /* TEST's DATE bit, last value wins like the rest. */
 bool g_gs_dest_alpha_test;
 
@@ -1651,7 +1661,8 @@ GsScissor g_gs_scissor = {0, 0, kLogicalWidth - 1, kLogicalHeight - 1};
 
 TextureEntry *GetTexture(const sceGsTex0 *tex0);
 /* Defined beside the pause capture, used from UpdateViewExtend() above it. */
-bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height);
+bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height,
+                               bool only_missing = false);
 /* Beside RecordGsCapture(), likewise used from UpdateViewExtend(). */
 bool EnsureRoomGlowTextures(Uint32 render_width, Uint32 render_height);
 /* Whether draws are going into a work frame that keeps its own pixels
@@ -5790,6 +5801,12 @@ TextureEntry *CreatePendingTexture(uint64_t hash, int width, int height,
  */
 constexpr uint64_t kVideoTextureHash = 0x4D494F50414E5644ull;
 
+/* Textures released while a frame was being queued, held until the next
+ * frame starts: a draw queued earlier in the frame may still name one, and
+ * every present records the queue again.  SDL_GPU only defers a release behind
+ * command buffers already recorded. */
+std::vector<SDL_GPUTexture *> g_deferred_texture_releases;
+
 bool IsVideoTex0(const sceGsTex0 *tex0)
 {
     if (tex0 == nullptr || ReiPan_VideoIsLive() == 0)
@@ -5806,7 +5823,29 @@ bool IsVideoTex0(const sceGsTex0 *tex0)
     {
         return false;
     }
-    return (int)tex0->TBP0 == ReiPan_VideoGsAddr();
+    if ((int)tex0->TBP0 != ReiPan_VideoGsAddr())
+    {
+        return false;
+    }
+    /* A capture slot or work frame at the movie's block, at its own width,
+     * filled this very frame, is that slot and not the movie.  The ghost
+     * aura's work frame and the FMVs share block 0x2bc0 at the same width
+     * (640, a 1024x512 page), so only the frame tells them apart: the aura
+     * reads its work frame in the frame it drew it, and a movie that plays
+     * later reads a slot nothing has written since.  Taken as the movie, the
+     * aura's layers re-created the video texture at their size every frame
+     * the Hour 13 projector's 256x128 film played, which blanked the film and
+     * released a texture the frame's draws still used; taking any matching
+     * slot as the slot, every FMV after the first aura showed that slot. */
+    for (const CaptureSlot &slot : g_capture_slots)
+    {
+        if (slot.addr == tex0->TBP0 && slot.logical_w == (int)tex0->TBW * 64 &&
+            slot.written_frame == g_frame_index)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 TextureEntry *GetVideoTexture(const sceGsTex0 *tex0)
@@ -5822,10 +5861,10 @@ TextureEntry *GetVideoTexture(const sceGsTex0 *tex0)
     bool fresh_texture = false;
     auto entry = g_texture_cache.find(kVideoTextureHash);
 
-    /* A TEX0 declaring a different page than the one this was built for.  Both
-     * of the game's callers say 1024x512, so this is a re-create that has
-     * never happened -- SDL_GPU defers the release behind whatever command
-     * buffers still reference the old texture, so it is safe where it does. */
+    /* A TEX0 declaring a different page than the one this was built for: the
+     * FMV and the sky movies say 1024x512, the projector's film 256x128.  The
+     * old texture is released when the next frame starts, not now: a draw
+     * queued earlier in this frame may still name it. */
     if (entry != g_texture_cache.end() &&
         (entry->second.texture == nullptr || entry->second.width != want_w ||
          entry->second.height != want_h))
@@ -5843,7 +5882,14 @@ TextureEntry *GetVideoTexture(const sceGsTex0 *tex0)
                                           entry->second.texture;
                                }),
                 g_pending_texture_uploads.end());
-            SDL_ReleaseGPUTexture(g_device, entry->second.texture);
+            try
+            {
+                g_deferred_texture_releases.push_back(entry->second.texture);
+            }
+            catch (const std::bad_alloc &)
+            {
+                SDL_ReleaseGPUTexture(g_device, entry->second.texture);
+            }
         }
         g_texture_cache.erase(entry);
         entry = g_texture_cache.end();
@@ -6570,7 +6616,14 @@ bool EnsurePauseCaptureTexture(Uint32 width, Uint32 height)
  * composite early, which is what the effects wanted anyway -- they use it to
  * smear or tint the picture the player is looking at.
  */
-bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height)
+/* `only_missing` is for a call in the middle of a frame: it creates the
+ * slots that have no texture yet and leaves every other one as it is.  A
+ * queued draw that samples a slot holds that slot's texture, so resizing one
+ * then -- a slot that has just become a work frame wants the render target's
+ * size -- released a texture the frame's draws still used, and the GPU read a
+ * freed descriptor (a crash in the Hour 13 projector room).  The frame start
+ * (UpdateViewExtend) does the resizing, before anything is queued. */
+bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height, bool only_missing)
 {
     if (width == 0 || height == 0 ||
         g_scene_format == SDL_GPU_TEXTUREFORMAT_INVALID)
@@ -6583,6 +6636,10 @@ bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height)
     bool all_ready = true;
     for (CaptureSlot &slot : g_capture_slots)
     {
+        if (only_missing && slot.texture != nullptr)
+        {
+            continue;
+        }
         /* The PS2 copy's own resolution, carried over to the output's scale.
          * A 320x448 page really is half-width here, so stretching it back over
          * the screen softens exactly as it did on the GS. */
@@ -10548,6 +10605,60 @@ TextureEntry *GetTexture(const sceGsTex0 *tex0)
 }
 
 /*
+ * GetTexture() with the GS's own texel alpha: 0x80 opaque, the top half kept
+ * rather than saturated.  For 2D draws inside ReiPan_RendererSet2dAlphaTest(),
+ * whose alpha test is the effect: the darkroom develop dissolve sweeps AREF
+ * from 0xff down to 0 through a picture whose alpha uses the whole byte, and
+ * against GetTexture()'s saturated copy everything above 0x80 would appear at
+ * once.  Kept apart in the content cache under a salted key; no tex0 cache,
+ * since these pictures are re-sent before every draw anyway.
+ */
+TextureEntry *GetTextureRawAlpha(const sceGsTex0 *tex0)
+{
+    constexpr uint64_t kRawAlphaSalt = 0x7261772d616c7068ull;   /* "raw-alph" */
+
+    if (tex0 == nullptr || !EnsureRenderer() || IsVideoTex0(tex0))
+    {
+        return nullptr;
+    }
+
+    ConsumeTextureInvalidations();
+
+    uint64_t hash = ReiPan_GetTextureHash((sceGsTex0 *)tex0);
+    if (hash == 0)
+    {
+        return nullptr;
+    }
+    hash ^= kRawAlphaSalt;
+    if (hash == 0)
+    {
+        hash = kRawAlphaSalt;
+    }
+
+    auto cached = g_texture_cache.find(hash);
+    if (cached != g_texture_cache.end())
+    {
+        g_texture_l2_hits++;
+        return &cached->second;
+    }
+
+    if (ReiPan_GsDownloadTextureRawAlpha((sceGsTex0 *)tex0) == nullptr)
+    {
+        return nullptr;
+    }
+    g_texture_downloads++;
+
+    std::vector<unsigned char> rgba = ReiPan::GS::TakeDownloadedTexture();
+    TextureEntry *entry = CreatePendingTexture(
+        hash, 1 << tex0->TW, 1 << tex0->TH, std::move(rgba));
+    if (entry != nullptr)
+    {
+        g_texture_creates++;
+    }
+    return entry;
+}
+
+/*
  * The texture a mesh draw samples.
  *
  * `texture`, when the caller has one, is a handle from
@@ -10718,6 +10829,7 @@ void ApplyGsDrawEnv(DrawCommand &command)
     {
         std::memcpy(command.alpha_test, g_gs_alpha_test_raw,
                     sizeof(command.alpha_test));
+        command.alpha_test[3] = g_quad_raw_alpha ? 1.0f : 0.0f;
     }
 
     /*
@@ -12532,9 +12644,12 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * A repeat present re-records the frame through another camera but takes
      * only present-dependent captures: GS copies and room glow reuse the
      * logical frame, while the viewfinder surround samples the current one.
-     * Work-frame switches still count there, though -- a work
-     * frame's draws must stay out of the frame on every present -- so the
-     * walk below sees every point and skips the reusable copies on a repeat.
+     * Work frames are drawn again on every present, though: a work frame is a
+     * picture of the window (the ghost aura's), so it has to be taken through
+     * the present's own camera.  Reused from the first present, the second of
+     * a tick pasted a picture taken through the other camera, and the ghost
+     * flickered between the two every present.  So the walk below sees every
+     * point and skips only the reusable copies on a repeat.
      */
     const size_t point_count = g_capture_points.size();
 
@@ -12543,7 +12658,7 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * match -- and resolves that into the slot.  Only needed on a frame that
      * has one. */
     bool work_msaa_ready = true;
-    if (msaa_on && !repeat)
+    if (msaa_on)
     {
         for (const CapturePoint &point : g_capture_points)
         {
@@ -12616,7 +12731,7 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                     pass = SDL_BeginGPURenderPass(cmd, &target, 1, depth_ptr);
                 }
             }
-            else if (!repeat && work_msaa_ready &&
+            else if (work_msaa_ready &&
                      (size_t)active_work < g_capture_slots.size() &&
                      g_capture_slots[(size_t)active_work].texture != nullptr &&
                      (segment_end > segment_start || work_clear))
@@ -12675,6 +12790,33 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                 const CapturePoint &point = g_capture_points[next_point];
                 if (point.work_target != kWorkTargetNone)
                 {
+                    /* A work frame closed at the very break that opened it --
+                     * nothing was drawn into it, as when the ghost the aura
+                     * wraps is off screen -- is still cleared.  Skipped, the
+                     * slot kept the last picture of her and the aura layers
+                     * went on pasting it over the screen until she was drawn
+                     * again. */
+                    if (work_clear && active_work >= 0 &&
+                        point.work_target != active_work && work_msaa_ready &&
+                        (size_t)active_work < g_capture_slots.size() &&
+                        g_capture_slots[(size_t)active_work].texture != nullptr)
+                    {
+                        SDL_GPUTexture *slot_texture =
+                            g_capture_slots[(size_t)active_work].texture;
+                        SDL_GPUColorTargetInfo clear{};
+                        clear.texture = msaa_on ? g_work_msaa_texture : slot_texture;
+                        clear.resolve_texture = msaa_on ? slot_texture : nullptr;
+                        clear.clear_color = {0.0f, 0.0f, 0.0f, 0.0f};
+                        clear.load_op = SDL_GPU_LOADOP_CLEAR;
+                        clear.store_op = msaa_on ? SDL_GPU_STOREOP_RESOLVE_AND_STORE
+                                                 : SDL_GPU_STOREOP_STORE;
+                        SDL_GPURenderPass *clear_pass =
+                            SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr);
+                        if (clear_pass != nullptr)
+                        {
+                            SDL_EndGPURenderPass(clear_pass);
+                        }
+                    }
                     active_work = point.work_target;
                     work_clear = point.work_target >= 0;
                 }
@@ -14011,6 +14153,13 @@ void ReiPan_RendererBeginFrame(void)
         return;
     }
 
+    /* The last frame's presents are recorded: nothing queued names these now. */
+    for (SDL_GPUTexture *texture : g_deferred_texture_releases)
+    {
+        SDL_ReleaseGPUTexture(g_device, texture);
+    }
+    g_deferred_texture_releases.clear();
+
     /*
      * Latch the camera the last logical frame ended on, before the game
      * installs this frame's.  Shadow rendering swaps the camera mid-frame but
@@ -14369,15 +14518,15 @@ void ReiPan_RendererCaptureGsBlock(unsigned int dst_addr,
     }
 
     /* A slot declared just now has no texture yet.  Create it at once, at the
-     * size the frame's other slots were given: no queued draw can hold a
-     * texture that does not exist, so this disturbs nothing, and a one-shot
+     * size the frame's other slots were given, and only it: no queued draw can
+     * hold a texture that does not exist, so this disturbs nothing, and a one-shot
      * copy (the photo's frozen frame, 0x3480, taken once per shot) would
      * otherwise be lost -- the slot only got its texture at the next frame's
      * UpdateViewExtend(), after the copy had already been dropped. */
     if (g_capture_slots[(size_t)dst_slot].texture == nullptr &&
         g_capture_alloc_w != 0 && g_capture_alloc_h != 0)
     {
-        EnsureSceneCaptureTexture(g_capture_alloc_w, g_capture_alloc_h);
+        EnsureSceneCaptureTexture(g_capture_alloc_w, g_capture_alloc_h, true);
     }
     /* Still none (no frame has sized the slots yet): cannot be captured into;
      * the declaration above gets it allocated for the next frame. */
@@ -14409,6 +14558,7 @@ void ReiPan_RendererCaptureGsBlock(unsigned int dst_addr,
      * slot copy, the source's validity were checked above, so the recorded
      * copy cannot fail after this point. */
     g_capture_slots[(size_t)dst_slot].valid = true;
+    g_capture_slots[(size_t)dst_slot].written_frame = g_frame_index;
     g_capture_slots[(size_t)dst_slot].capture_order = ++g_capture_order;
 }
 
@@ -15122,6 +15272,7 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
              * RecordGsCapture() to set it left every draw in the slot's first
              * frame seeing valid == false. */
             g_capture_slots[(size_t)slot_index].valid = true;
+    g_capture_slots[(size_t)slot_index].written_frame = g_frame_index;
             g_capture_slots[(size_t)slot_index].capture_order = ++g_capture_order;
         }
         else
@@ -15198,6 +15349,7 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
     float uv_scale_w;
     float uv_scale_h;
     SDL_GPUTexture *texture;
+    bool  raw_alpha = false;
 
     if (grain_draw)
     {
@@ -15209,7 +15361,12 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
     }
     else
     {
-        TextureEntry *entry = GetTexture(tex0);
+        /* A sprite whose GS alpha test is live and reads texture alpha: give
+         * it the texels' own alpha (see GetTextureRawAlpha). */
+        raw_alpha = g_2d_alpha_test_scope > 0 && g_gs_alpha_test_raw[0] != 0.0f &&
+                    tex0 != nullptr && tex0->TCC != 0 && font_bank < 0 &&
+                    !video_draw;
+        TextureEntry *entry = raw_alpha ? GetTextureRawAlpha(tex0) : GetTexture(tex0);
         if (entry == nullptr || entry->texture == nullptr)
         {
             return;
@@ -15245,9 +15402,11 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
      * pair wraps -- see ReiPan_RendererDrawTexturedQuadClamp's note. */
     const bool repeat_uv = (clamp & 0x3ull) == 0 && ((clamp >> 2) & 0x3ull) == 0;
 
+    g_quad_raw_alpha = raw_alpha;
     QueueQuad(texture, tex_width, tex_height, vertices,
               true, repeat_uv, min_linear, mag_linear, DRAW_SOURCE_GENERIC,
               depth_test, depth_compare, clip_z_reversed);
+    g_quad_raw_alpha = false;
 }
 
 void ReiPan_RendererDrawTexturedQuad(const sceGsTex0 *tex0,
@@ -15750,6 +15909,7 @@ void ReiPan_RendererDrawFinderMask(int alpha, float offset_x, float offset_y)
      * capture precedes this draw in the ordered stream, so by the time the GPU
      * reaches the draw the slot holds the frame. */
     g_capture_slots[(size_t)slot_index].valid = true;
+    g_capture_slots[(size_t)slot_index].written_frame = g_frame_index;
     g_capture_slots[(size_t)slot_index].capture_order = ++g_capture_order;
 
     DrawCommand &command = g_draws.back();
@@ -15861,6 +16021,7 @@ int ReiPan_RendererBeginWorkFrame(unsigned int addr, int logical_w,
      * the ordered stream, every draw that samples it. */
     slot.valid = true;
     slot.capture_order = ++g_capture_order;
+    slot.written_frame = g_frame_index;
 
     CapturePoint point{};
     point.draw_index = g_draws.size();
