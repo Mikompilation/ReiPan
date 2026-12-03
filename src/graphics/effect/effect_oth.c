@@ -2075,26 +2075,62 @@ void SubDither3(int type, float alp, float spd, u_char alpmx, u_char colmx)
     ds.b      = b;
 
     ReiPan_RendererFilmGrainBegin(alpmx, colmx);    // PC
-    ds.u1  = (u_short)(int)(dither3_cx * 16.0f);
-    ds.v1  = (u_short)(int)(dither3_cy * 16.0f);
-    ds.u2  = (u_short)(int)((dither3_cx + uspan) * 16.0f);
-    ds.v2  = (u_short)(int)((dither3_cy + vspan) * 16.0f);
-    ds.alp = (u_char)(int)((Vu0Sinf((dither3_cnf * 3.1415927f) / 180.0f) + 1.0f) * alp);
-    EffDispSprD2Direct(&ds);
-
-    ds.u1  = (u_short)(int)((dither3_cx + 64.0f) * 16.0f);
-    ds.v1  = (u_short)(int)(dither3_cy * 16.0f);
-    ds.u2  = (u_short)(int)((dither3_cx + uspan + 64.0f) * 16.0f);
-    ds.v2  = (u_short)(int)((dither3_cy + vspan) * 16.0f);
-    ds.alp = (u_char)(int)((Vu0Sinf(((dither3_cnf + 120.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp);
-    EffDispSprD2Direct(&ds);
-
-    ds.u1  = (u_short)(int)(dither3_cx * 16.0f);
-    ds.v1  = (u_short)(int)((dither3_cy + 64.0f) * 16.0f);
-    ds.u2  = (u_short)(int)((dither3_cx + uspan) * 16.0f);
-    ds.v2  = (u_short)(int)((dither3_cy + vspan + 64.0f) * 16.0f);
-    ds.alp = (u_char)(int)((Vu0Sinf(((dither3_cnf + 240.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp);
-    EffDispSprD2Direct(&ds);
+    ReiPanDitherPass passes[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        const float x = dither3_cx + (i == 1 ? 64.0f : 0.0f);
+        const float y = dither3_cy + (i == 2 ? 64.0f : 0.0f);
+        passes[i].uv[0] = (u_short)(int)(x * 16.0f);
+        passes[i].uv[1] = (u_short)(int)(y * 16.0f);
+        passes[i].uv[2] = (u_short)(int)((dither3_cx + uspan + (i == 1 ? 64.0f : 0.0f)) * 16.0f);
+        passes[i].uv[3] = (u_short)(int)((dither3_cy + vspan + (i == 2 ? 64.0f : 0.0f)) * 16.0f);
+        const float phase = (dither3_cnf + i * 120.0f) * 3.1415927f / 180.0f;
+        passes[i].alpha = (u_char)(int)((Vu0Sinf(phase) + 1.0f) * alp);
+    }
+    if (ds.alpreg == 0x41)
+    {
+        const GS_REG_SET regs[6] = {
+            {ds.alpreg, SCE_GS_ALPHA_1},
+            {ds.tex1, SCE_GS_TEX1_1},
+            {ds.clmp, SCE_GS_CLAMP_1},
+            {ds.test, SCE_GS_TEST_1},
+            {ds.zbuf, SCE_GS_ZBUF_1},
+            {ds.texa, SCE_GS_TEXA},
+        };
+        SetGsRegsCached(regs, 6, 1);
+        const float xy[8] = {
+            ds.x, ds.y, ds.x + ds.w, ds.y,
+            ds.x, ds.y + ds.h, ds.x + ds.w, ds.y + ds.h,
+        };
+        if (!ReiPan_RendererDrawDither0x41((const sceGsTex0 *)&ds.tex0,
+                                          (const sceGsTex1 *)&ds.tex1, xy, passes,
+                                          ds.z, ds.r, ds.g, ds.b))
+        {
+            // Preserve the existing host draw if the ordered scene capture is
+            // unavailable. It uses the renderer's usual approximate blend.
+            for (const ReiPanDitherPass &pass : passes)
+            {
+                ds.u1 = pass.uv[0];
+                ds.v1 = pass.uv[1];
+                ds.u2 = pass.uv[2];
+                ds.v2 = pass.uv[3];
+                ds.alp = pass.alpha;
+                EffDispSprD2Direct(&ds);
+            }
+        }
+    }
+    else
+    {
+        for (const ReiPanDitherPass &pass : passes)
+        {
+            ds.u1 = pass.uv[0];
+            ds.v1 = pass.uv[1];
+            ds.u2 = pass.uv[2];
+            ds.v2 = pass.uv[3];
+            ds.alp = pass.alpha;
+            EffDispSprD2Direct(&ds);
+        }
+    }
     ReiPan_RendererFilmGrainEnd();      // PC
 
 step:
@@ -2758,11 +2794,11 @@ void EffSoraDraw(void)
 // running cu[0]..cu[1] x cv[0]..cv[3] texels (x 16) plus (u0, v0).
 // PC: each cell also goes to the renderer as a textured quad under
 // EffSoraDraw's TEX1 / CLAMP (REPEAT: the 128-texel picture tiles four times
-// and scrolls), z 0 against the draw env's GEQUAL. The host quad has one
-// colour and no fog, so each cell's colour is scaled by its corners' mean F
-// / 256 (the GS fogs to FOGCOL, measured 22 grey in rs101: the small FOGCOL
-// term is dropped). The GS's F is 8 bits of the value: a vertex behind the
-// camera (w < 0) gets 4000 + |w| / 4 and wraps, as on the PS2.
+// and scrolls), z 0 against the draw env's GEQUAL.  Each corner carries its
+// own GS F through the destination-UV channel and sprite.frag applies the GS
+// fog (lerp FOGCOL -> colour by F / 255) after the texture modulate.  The
+// GS's F is 8 bits of the value: a vertex behind the camera (w < 0) gets
+// 4000 + |w| / 4 and wraps, as on the PS2.
 // FF3 0x002b61a0.
 static u_long *EffSoraMakeGridPacket(u_long *p, sceVu0FMATRIX m, sceVu0FVECTOR *rect,
                                      const int *cu, const int *cv, int nx, int ny,
@@ -2872,18 +2908,18 @@ static u_long *EffSoraMakeGridPacket(u_long *p, sceVu0FMATRIX m, sceVu0FVECTOR *
                     p += 18;
 
                     // PC: the cell on the renderer, corners in its quad order
-                    // (TL, TR, BL, BR = a, b, d, c), GS window -> 640x448.
+                    // (TR, BR, TL, BL = b, c, a, d), GS window -> 640x448;
+                    // QueueQuad's (0, 1, 2), (2, 1, 3) split emits the original
+                    // triangles (b, c, a), (a, c, d): same winding, a-c diagonal.
+                    // Each corner keeps its own GS 8-bit F (XYZF2 bits 4..11)
+                    // so sprite.frag can fog after modulate and lerp against
+                    // the live FOGCOL; one mean colour would drop both.
                     {
-                        static const int order[4] = { 0, 1, 3, 2 };
+                        static const int order[4] = { 1, 2, 0, 3 };
                         float xy[8];
                         float uv[8];
-                        float f = 0.0f;
+                        float fog_f[4];
 
-                        for (n = 0; n < 4; n++)
-                        {
-                            f += (float)((cell[n][3] >> 4) & 0xff);     // the GS's 8-bit F
-                        }
-                        f /= 4.0f * 256.0f;
                         for (n = 0; n < 4; n++)
                         {
                             int c = order[n];
@@ -2892,13 +2928,14 @@ static u_long *EffSoraMakeGridPacket(u_long *p, sceVu0FMATRIX m, sceVu0FVECTOR *
                             xy[n * 2 + 1] = (float)cell[c][1] / 16.0f - 1824.0f;
                             uv[n * 2 + 0] = (float)(u + corner_u[c] * du) / 16.0f;
                             uv[n * 2 + 1] = (float)(v + corner_v[c] * dv) / 16.0f;
+                            fog_f[n] = (float)((cell[c][3] >> 4) & 0xff) / 255.0f;
                         }
                         ReiPan_RendererSetGs2dDepth(0);
-                        ReiPan_RendererDrawTexturedQuadClamp((const sceGsTex0 *)&sora_tex0,
-                                                             (const sceGsTex1 *)&sora_tex1,
-                                                             xy, uv, sora_clamp,
-                                                             (u_char)(r * f), (u_char)(g * f),
-                                                             (u_char)(b * f), (u_char)a);
+                        ReiPan_RendererDrawTexturedQuadClampFog((const sceGsTex0 *)&sora_tex0,
+                                                                (const sceGsTex1 *)&sora_tex1,
+                                                                xy, uv, fog_f, sora_clamp,
+                                                                (u_char)r, (u_char)g,
+                                                                (u_char)b, (u_char)a);
                     }
                 }
             }
