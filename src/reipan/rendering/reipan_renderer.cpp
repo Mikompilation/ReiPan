@@ -15194,7 +15194,8 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
                                  bool depth_test,
                                  uint64_t clamp,
                                  GsDepthCompare depth_compare,
-                                 bool clip_z_reversed = false, int font_bank = -1)
+                                 bool clip_z_reversed = false, int font_bank = -1,
+                                 const float *fog_f = nullptr)
 {
     SpriteVertex vertices[4];
 
@@ -15386,6 +15387,15 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
     BuildQuadVertices(vertices, xy, uv, uv_scale_w, uv_scale_h,
                       Ps2ColorToFloat(r), Ps2ColorToFloat(g),
                       Ps2ColorToFloat(b), Ps2AlphaToFloat(a), ndc_z);
+    if (fog_f != nullptr)
+    {
+        // The sky grid passes its GS fog factor through the spare UV channels.
+        for (int i = 0; i < 4; ++i)
+        {
+            vertices[i].uv[2] = fog_f[i];
+            vertices[i].uv[3] = -1.0f;
+        }
+    }
     bool min_linear = true;
     bool mag_linear = true;
     if (tex1 != nullptr)
@@ -15453,6 +15463,23 @@ void ReiPan_RendererDrawTexturedQuadClamp(const sceGsTex0 *tex0,
 
     DrawTexturedQuadImpl(tex0, tex1, xy, uv, r, g, b, a, depth.ndc_z,
                          depth.test, clamp, depth.compare);
+}
+
+void ReiPan_RendererDrawTexturedQuadClampFog(const sceGsTex0 *tex0,
+                                             const sceGsTex1 *tex1,
+                                             const float *xy,
+                                             const float *uv,
+                                             const float *fog_f,
+                                             uint64_t clamp,
+                                             unsigned char r,
+                                             unsigned char g,
+                                             unsigned char b,
+                                             unsigned char a)
+{
+    const Gs2dDepth depth = ConsumeGs2dDepth();
+
+    DrawTexturedQuadImpl(tex0, tex1, xy, uv, r, g, b, a, depth.ndc_z,
+                         depth.test, clamp, depth.compare, false, -1, fog_f);
 }
 
 /*

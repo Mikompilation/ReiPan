@@ -68,7 +68,16 @@ float4 main(PSInput input) : SV_Target0
     // GS order is texture function -> fogging -> alpha test, but fogging never
     // touches alpha, so sitting behind the test here changes nothing except
     // that killed fragments do not pay for it.
-    col.rgb = MikuPanApplyGsFog(col.rgb, input.fogW.x);
+    if (input.vDstUV.y < -0.5)
+    {
+        // The sky grid supplies the GS F at each vertex in screen space.
+        const float f = MikuPanQuantizeGsFog(saturate(input.vDstUV.x));
+        col.rgb = lerp(uFogColor.rgb, col.rgb, f);
+    }
+    else
+    {
+        col.rgb = MikuPanApplyGsFog(col.rgb, input.fogW.x);
+    }
 
     if (uParams1.y > 0.001)
     {
