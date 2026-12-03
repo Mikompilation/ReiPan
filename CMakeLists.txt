@@ -14,7 +14,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(WIN32 AND NOT MSVC)
     set(CMAKE_EXE_LINKER_FLAGS "-static")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # The nightly is built in the Steam Runtime 3 SDK for its old glibc, but
+    # Releases are built in the Steam Runtime 3 SDK for its old glibc, but
     # with its gcc-14, whose libstdc++ is newer than the one sniper and older
     # distros carry.  Link the C++ runtime in.  glibc itself has to stay
     # dynamic: SDL dlopens the GPU drivers and windowing libraries through it.
@@ -132,6 +132,9 @@ add_custom_command(TARGET ReiPan POST_BUILD
 
 # ---- build stamp for the log banner -------------------------------------
 # Read at configure time and scoped to reipan_log.cpp so a new commit rebuilds only it.
+# The release workflow passes the version; the shader bytecode is left out of the dirty
+# check because every build may regenerate it (and the release downloads a fresh set).
+set(REIPAN_VERSION "dev" CACHE STRING "Release number, e.g. 1.0.0; \"dev\" for any other build.")
 set(REIPAN_BUILD_COMMIT "unknown")
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
@@ -143,7 +146,10 @@ if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
         ERROR_QUIET
     )
     execute_process(
-        COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=no
+        COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=no -- .
+                ":(exclude)resources/shaders/dxil"
+                ":(exclude)resources/shaders/msl"
+                ":(exclude)resources/shaders/spirv"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         OUTPUT_VARIABLE REIPAN_GIT_DIRTY
         OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -156,11 +162,11 @@ if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
         endif()
     endif()
 endif()
-message(STATUS "Build stamp: ${REIPAN_BUILD_COMMIT}")
+message(STATUS "Build stamp: ${REIPAN_VERSION} ${REIPAN_BUILD_COMMIT}")
 set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reipan/io/reipan_log.cpp"
     PROPERTIES COMPILE_DEFINITIONS
-        "REIPAN_BUILD_COMMIT=\"${REIPAN_BUILD_COMMIT}\";REIPAN_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\""
+        "REIPAN_VERSION=\"${REIPAN_VERSION}\";REIPAN_BUILD_COMMIT=\"${REIPAN_BUILD_COMMIT}\";REIPAN_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\""
 )
 
 # Force-include the EE base-type shim into every TU so u_char/u_int/u_long (64-bit) and
