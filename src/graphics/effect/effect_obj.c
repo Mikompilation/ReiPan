@@ -9767,6 +9767,48 @@ static inline u_int EffParticleAlpha(const EFF_PARTICLE *p, u_int a)
     return a;
 }
 
+// The GS SPRITE uses the second corner's depth for the whole rectangle. Its
+// fixed UVs and the strip's fixed UVs both interpolate in screen space.
+static void EffParticleDrawSurface(const SPRT_DAT &texture, const GRA3DCAMERA &camera,
+                                   const sceVu0FMATRIX matrix, const sceVu0FVECTOR *vertices,
+                                   const sceVu0IVECTOR *projected, const EFF_PARTICLE &particle,
+                                   u_int alpha, bool sprite)
+{
+    if (alpha == 0)
+        return;
+
+    const int strip[6] = { 0, 1, 2, 2, 1, 3 };
+    float xy[12], uv[12], depth[6], ndc[6];
+    u_char rgba[24];
+    sceGsTex0 tex0;
+    memcpy(&tex0, &texture.tex0, sizeof(tex0));
+
+    for (int i = 0; i < 6; i++)
+    {
+        const int corner = strip[i];
+        const int depth_corner = sprite ? 1 : corner;
+        const float *position = vertices[depth_corner];
+        const float w = matrix[0][3] * position[0] + matrix[1][3] * position[1] +
+                        matrix[2][3] * position[2] + matrix[3][3] * position[3];
+        if (!(w > 0.0f))
+            return;
+
+        xy[i * 2] = projected[sprite ? corner & 1 : corner][0] / 16.0f - 1728.0f;
+        xy[i * 2 + 1] = projected[sprite ? corner / 2 : corner][1] / 16.0f - 1824.0f;
+        uv[i * 2] = (corner & 1) ? texture.w : 0.0f;
+        uv[i * 2 + 1] = (corner & 2) ? texture.h : 0.0f;
+        depth[i] = w;
+        const float gs_z = projected[depth_corner][2] / 16.0f;
+        ndc[i] = 1.0f - 2.0f * (gs_z - camera.fZmin) / (camera.fZmax - camera.fZmin);
+        rgba[i * 4] = (u_char)particle.Col[0];
+        rgba[i * 4 + 1] = (u_char)particle.Col[1];
+        rgba[i * 4 + 2] = (u_char)particle.Col[2];
+        rgba[i * 4 + 3] = (u_char)alpha;
+    }
+
+    ReiPan_RendererDrawTexturedTriangles2D(&tex0, xy, uv, rgba, ndc, 6, 0, 1, 1, depth);
+}
+
 // DrawMode != 0: a SPRITE (PRIM 0x156) of effdat[Tex] between the
 // projected corners (-SizeX, -SizeY) and (SizeX, SizeY) of a camera-facing
 // frame, flat colour Col, alpha faded by age. GetCamFaceRot's z turn is
@@ -9775,7 +9817,7 @@ static inline u_int EffParticleAlpha(const EFF_PARTICLE *p, u_int a)
 // callcheck: StartDmaDirectTrans, EndDmaDirectTrans (the packet, inline)
 // callcheck: NormalizeAngle, sceVu0RotMatrixX, sceVu0RotMatrixY, sceVu0RotMatrixZ (in EffParticleScreenMatrix)
 
-static void EffParticleDrawSprite(EFF_PARTICLE *p)
+static void EffParticleDrawSprite(EFF_PARTICLE *p, bool surface)
 {
     sceVu0FVECTOR vtx[2] = {            // the ROM's stack table holds two more it never projects
         { -p->SizeX, -p->SizeY, 0.0f, 1.0f },
@@ -9832,6 +9874,9 @@ static void EffParticleDrawSprite(EFF_PARTICLE *p)
         q += 8;
     }
     EndDmaDirectTrans((qword *)(pk + 0x10));
+
+    if (surface)
+        EffParticleDrawSurface(effdat[n], *pCam, slm, vtx, iv, *p, a, true);
 }
 
 // DrawMode 0: a quad of effdat[Tex] laid flat (x turned by pi / 2, spun by
@@ -9842,7 +9887,7 @@ static void EffParticleDrawSprite(EFF_PARTICLE *p)
 // callcheck: StartDmaDirectTrans, EndDmaDirectTrans (the packet, inline)
 // callcheck: NormalizeAngle, sceVu0RotMatrixX, sceVu0RotMatrixY, sceVu0RotMatrixZ (in EffParticleScreenMatrix)
 
-static void EffParticleDrawQuad(EFF_PARTICLE *p)
+static void EffParticleDrawQuad(EFF_PARTICLE *p, bool surface)
 {
     sceVu0FVECTOR vtx[4] = {            // the ROM's stack table holds four more it never projects
         { -p->SizeX, -p->SizeY, 0.0f, 1.0f },
@@ -9911,6 +9956,9 @@ static void EffParticleDrawQuad(EFF_PARTICLE *p)
         q += 8;
     }
     EndDmaDirectTrans((qword *)(pk + 0x18));
+
+    if (surface)
+        EffParticleDrawSurface(effdat[n], *pCam, slm, vtx, iv, *p, a, false);
 }
 
 // Tex -1: a heat-haze ripple. A camera-facing cross (centre and the four
@@ -10090,6 +10138,7 @@ static int EffParticleCtrlExec(EFF_PARTICLE_CTRL *ctrl)
     int has_after;
     int n = 0;
     int i;
+    const bool surface = ctrl->Type >= 7 && ctrl->Type <= 10;
 
     if (0.0f < ctrl->EmitRate && EffRand01() < ctrl->EmitRate)     // rdata 0x36e8a0
         EffParticleEmit(ctrl);
@@ -10127,11 +10176,11 @@ static int EffParticleCtrlExec(EFF_PARTICLE_CTRL *ctrl)
         }
         else if (p->DrawMode == 0)
         {
-            EffParticleDrawQuad(p);
+            EffParticleDrawQuad(p, surface);
         }
         else
         {
-            EffParticleDrawSprite(p);
+            EffParticleDrawSprite(p, surface);
         }
         n++;
     }

@@ -16331,7 +16331,8 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
                                             int vertex_count,
                                             int uv_normalised,
                                             int projected,
-                                            int depth_test)
+                                            int depth_test,
+                                            const float *view_depth)
 {
     std::vector<SpriteVertex> vertices;
     SDL_GPUTexture *texture = nullptr;
@@ -16357,6 +16358,9 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
      * of the growth or UV contraction below applies to it. */
     const bool image_space =
         slot_index >= 0 && g_capture_slots[(size_t)slot_index].image_space;
+    const bool fixed_uv_scene = view_depth != nullptr;
+    float z_scale, z_offset;
+    const bool reversed = fixed_uv_scene && ReversedDepthRow(&z_scale, &z_offset);
     if (slot_index >= 0)
     {
         const CaptureSlot &slot = g_capture_slots[(size_t)slot_index];
@@ -16421,7 +16425,7 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
             y = (float)kLogicalHeight * 0.5f +
                 (y - (float)kLogicalHeight * 0.5f) * g_view_extend_y;
         }
-        else
+        else if (!fixed_uv_scene)
         {
             /* Geometry standing in the scene.  gra3d builds matWorldScreen
              * *without* the widening -- only the clip matrices get fExtend --
@@ -16453,15 +16457,16 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
          * nothing).  Passed through in the engine's symmetric clip convention;
          * the sprite shader's MikuPanFixClipZ() reverses it.  A caller with no
          * depth passes NULL and lands on the depth-less 0. */
-        vertex.position[2] = ndc_z != nullptr ? ndc_z[i] : 0.0f;
+        vertex.position[2] = reversed ? z_scale + z_offset / view_depth[i]
+                                     : ndc_z != nullptr ? ndc_z[i] : 0.0f;
         vertex.position[3] = 1.0f;
     }
 
-    /* CLAMP, never REPEAT: every builder that reaches here samples a frame
-     * copy under the GS's CLAMP 0x5, and wrapping a sample that ran off the
-     * frame would fetch the opposite edge of the screen. */
+    /* Frame copies use CLAMP 0x5. Fixed-UV scene particles use REPEAT. */
     QueueTriangleList(texture, tex_w, tex_h, vertices.data(), vertex_count,
-                      depth_test != 0, false);
+                      depth_test != 0, fixed_uv_scene, true, nullptr,
+                      fixed_uv_scene ? g_gs_alpha_test : nullptr,
+                      DRAW_SOURCE_GENERIC, reversed);
 }
 
 void ReiPan_RendererDrawSolidTriangles2D(const float *xy,
