@@ -7024,7 +7024,8 @@ void EffRenzFlareGhost(float rate, float *pos, float *rot)
         if (255.0f < alpha)                     // rdata 0x36e674
             alpha = 255.0f;
         a = alpha * rate;
-        Eff3DFaceSprite(0.0f, size, size, &effdat[tex], cur, (u_char)r, (u_char)g, (u_char)b, (u_char)(int)a);
+        Eff3DFaceSprite(0.0f, size, size, &effdat[tex], cur,
+                        (u_char)r, (u_char)g, (u_char)b, (u_char)(int)a, true);
         alpha += -0.615385f;                    // rdata 0x36e66c
         size += 0.389229f;                      // rdata 0x36e668
         step = size * 0.09f;                    // rdata 0x36e670

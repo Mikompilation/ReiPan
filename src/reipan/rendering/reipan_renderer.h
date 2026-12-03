@@ -914,7 +914,8 @@ void ReiPan_RendererDrawBillboardTriangles(const sceGsTex0 *tex0,
                                            const float *rgba,
                                            int vertex_count,
                                            int depth_test,
-                                           float ndc_z_bias = 0.0f);
+                                           float ndc_z_bias = 0.0f,
+                                           bool gs_modulate_rgb = false);
 /* Ties the screen-space draws queued until ReiPan_RendererEndAnchor() to one
  * point in the world: the sprites an effect lays out in 2D around a projected
  * position -- halos, torch fire and smoke, lens-flare ghosts.  Under frame
