@@ -331,6 +331,10 @@ enum GsBlendMode
                            * how a draw under the GS's destination alpha test
                            * (TEST DATE) is reproduced -- see ApplyGsDrawEnv() */
     GS_BLEND_FIXED_ALPHA, /* (Cs - Cd)*FIX + Cd */
+    GS_BLEND_FIXED_ALPHA_KEEP_DST,
+                          /* (Cs - Cd)*FIX + Cd on RGB, destination alpha kept:
+                           * the same DATE reproduction for the FIX blend the
+                           * ghost aura's screen mix actually uses */
     GS_BLEND_DEPTH_ONLY,  /* No colour writes; the mirror pass resets Z only. */
     GS_BLEND_COUNT
 };
@@ -4563,8 +4567,14 @@ SDL_GPUColorTargetBlendState BlendStateForMode(GsBlendMode mode)
         blend.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         break;
     case GS_BLEND_FIXED_ALPHA:
+    case GS_BLEND_FIXED_ALPHA_KEEP_DST:
         blend.src_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
         blend.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_CONSTANT_COLOR;
+        if (mode == GS_BLEND_FIXED_ALPHA_KEEP_DST)
+        {
+            blend.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+            blend.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        }
         break;
     case GS_BLEND_DEPTH_ONLY:
         blend.enable_blend = false;
@@ -10812,13 +10822,19 @@ void ApplyGsDrawEnv(DrawCommand &command)
         command.scissor_anchor_camera = g_scissor_anchor_camera;
     }
 
-    /* TEST DATE: the GS writes only where the target's alpha passes, and the
-     * one draw that asks (the ghost aura's screen mix) is an alpha blend into a
-     * work frame whose alpha is the mask.  Keeping that alpha is the part that
-     * matters -- the RGB it also touches outside the mask is never read. */
-    if (g_gs_dest_alpha_test && command.blend_mode == GS_BLEND_ALPHA)
+    /* The ghost aura mixes the screen into its work frame under DATE.
+     * Its ALPHA_1 is 0x1000000064: mix RGB with FIX, and preserve the
+     * existing alpha so only the ghost mask is visible in the later pass. */
+    if (g_gs_dest_alpha_test)
     {
-        command.blend_mode = GS_BLEND_ALPHA_KEEP_DST;
+        if (command.blend_mode == GS_BLEND_ALPHA)
+        {
+            command.blend_mode = GS_BLEND_ALPHA_KEEP_DST;
+        }
+        else if (command.blend_mode == GS_BLEND_FIXED_ALPHA)
+        {
+            command.blend_mode = GS_BLEND_FIXED_ALPHA_KEEP_DST;
+        }
     }
 
     /* 2D draws carry the GS alpha test only inside an explicit scope: the
@@ -11487,7 +11503,8 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
             bound_pipeline = pipeline;
         }
 
-        if (draw.blend_mode == GS_BLEND_FIXED_ALPHA)
+        if (draw.blend_mode == GS_BLEND_FIXED_ALPHA ||
+            draw.blend_mode == GS_BLEND_FIXED_ALPHA_KEEP_DST)
         {
             const float weight = draw.blend_constant;
             SDL_SetGPUBlendConstants(pass, SDL_FColor{weight, weight, weight, weight});
