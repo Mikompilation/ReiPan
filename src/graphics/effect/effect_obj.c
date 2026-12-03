@@ -10176,7 +10176,7 @@ static int EffParticleCtrlExec(EFF_PARTICLE_CTRL *ctrl)
         }
         else if (p->DrawMode == 0)
         {
-            EffParticleDrawQuad(p, surface);
+            EffParticleDrawQuad(p, surface || ctrl->Type == 4);
         }
         else
         {
