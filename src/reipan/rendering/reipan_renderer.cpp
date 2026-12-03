@@ -519,6 +519,7 @@ struct DrawCommand
      * because the aperture follows the camera's sway.
      */
     bool finder_mask = false;
+    int dither041 = -1;
     float finder_mask_rect[4];
     float finder_mask_params[4];
     /* Which cast shadow this draw belongs to -- the map it writes if it is a
@@ -722,6 +723,7 @@ struct CachedShaderInfo
     SDL_GPUShaderStage stage;
     Uint32 sampler_count;
     SDL_GPUShader *shader;
+    Uint32 uniform_count = 3;
 };
 
 /* Pipeline state varies far more often than shader code.  Keep the seven
@@ -747,6 +749,7 @@ CachedShaderInfo g_cached_shaders[] = {
      * --cull so uAuxTexture stays in the signature and the count has to match
      * what the pipeline declares. */
     {"finder_mask.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 2, nullptr},
+    {"dither0x41.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 2, nullptr, 1},
 };
 
 void ReleaseCachedShaders();
@@ -877,6 +880,8 @@ bool g_shadow_receiver_failed[kSampleSlotCount];
  * count, because it draws into the frame. */
 SDL_GPUGraphicsPipeline *g_finder_mask_pipeline[kSampleSlotCount];
 bool g_finder_mask_pipeline_failed[kSampleSlotCount];
+SDL_GPUGraphicsPipeline *g_dither041_pipeline[kSampleSlotCount];
+bool g_dither041_pipeline_failed[kSampleSlotCount];
 
 /*
  * The viewfinder surround's settings.  `blur` and `darken` are 0..1 knobs
@@ -1113,6 +1118,7 @@ struct CaptureSlot
  * every capture.  Not a GS address the game uses, so it cannot collide. */
 const unsigned int kCaptureAddrScene = 0xFFFFFFFEu;
 const unsigned int kCaptureAddrFinder = 0xFFFFFFFDu;
+const unsigned int kCaptureAddrDither = 0xFFFFFFFCu;
 /* "Copy from the colour target" rather than from another slot. */
 const unsigned int kCaptureSrcLive = 0xFFFFFFFFu;
 
@@ -1129,6 +1135,7 @@ struct CapturePoint
     int dst_slot;
     int src_slot;
     bool every_present = false;
+    bool dither041 = false;
     /* Not a copy at all but the room glow's passes, run at the same break:
      * the index of its request in g_room_glow_requests, or -1.  The two slot
      * fields are unused then. */
@@ -1142,6 +1149,20 @@ constexpr int kWorkTargetNone = -2;
 constexpr int kWorkTargetScene = -1;
 
 std::vector<CapturePoint> g_capture_points;
+
+struct Dither041Uniforms
+{
+    float uv[3][4];
+    float alpha[4];  // GS vertex alphas and the texture's stored alpha scale.
+};
+
+struct Dither041Request
+{
+    Dither041Uniforms uniforms;
+    int capture_slot;
+};
+
+std::vector<Dither041Request> g_dither041_requests;
 
 /*
  * The room glow (ReiPan_RendererDrawRoomGlow): this frame's requests, read by
@@ -3556,6 +3577,17 @@ void ShutdownMeshCache()
     g_vertex_light_states.clear();
     g_fragment_light_states.clear();
     ReleaseDepthProbeResources();
+    if (g_device != nullptr)
+    {
+        for (auto *&pipeline : g_dither041_pipeline)
+        {
+            if (pipeline != nullptr)
+            {
+                SDL_ReleaseGPUGraphicsPipeline(g_device, pipeline);
+                pipeline = nullptr;
+            }
+        }
+    }
     ReleaseCachedShaders();
     ReleasePresentResources();
     ReleaseRoomGlowResources();
@@ -4380,7 +4412,8 @@ SDL_GPUShader *GetCachedShader(const char *name, SDL_GPUShaderStage stage,
         {
             if (cached.shader == nullptr)
             {
-                cached.shader = LoadShader(name, stage, sampler_count);
+                cached.shader = LoadShader(name, stage, sampler_count,
+                                           cached.uniform_count);
             }
             return cached.shader;
         }
@@ -4721,7 +4754,7 @@ bool CreatePipelineVariant(SDL_GPUGraphicsPipeline **out_pipeline,
                            GsBlendMode blend_mode,
                            MeshPipelineLayout mesh_layout,
                            bool fragment_lighting, int sample_count, bool visibility = false,
-                           bool reverse_winding = false)
+                           bool reverse_winding = false, bool dither041 = false)
 {
     fragment_lighting = fragment_lighting && transform_mesh &&
                         mesh_layout != MESH_PIPELINE_CACHED_ANIMATED;
@@ -4737,7 +4770,8 @@ bool CreatePipelineVariant(SDL_GPUGraphicsPipeline **out_pipeline,
     SDL_GPUShader *vertex_shader = GetCachedShader(
         vertex_shader_name, SDL_GPU_SHADERSTAGE_VERTEX, 0);
     SDL_GPUShader *fragment_shader = GetCachedShader(
-        fragment_lighting ? "mesh_spot.frag" : "sprite.frag",
+        dither041 ? "dither0x41.frag" :
+            (fragment_lighting ? "mesh_spot.frag" : "sprite.frag"),
         SDL_GPU_SHADERSTAGE_FRAGMENT, 2);
     if (vertex_shader == nullptr || fragment_shader == nullptr)
     {
@@ -4753,6 +4787,15 @@ bool CreatePipelineVariant(SDL_GPUGraphicsPipeline **out_pipeline,
                          &num_vertex_attributes);
 
     SDL_GPUColorTargetBlendState blend = BlendStateForMode(blend_mode);
+    if (dither041)
+    {
+        // The shader has already blended RGB against the captured destination.
+        blend = {};
+        blend.enable_color_write_mask = true;
+        blend.color_write_mask = SDL_GPU_COLORCOMPONENT_R |
+                                 SDL_GPU_COLORCOMPONENT_G |
+                                 SDL_GPU_COLORCOMPONENT_B;
+    }
 
     SDL_GPUColorTargetDescription color_target{};
     color_target.format = g_scene_format;
@@ -4829,6 +4872,19 @@ bool CreatePipelineVariant(SDL_GPUGraphicsPipeline **out_pipeline,
     }
 
     return true;
+}
+
+SDL_GPUGraphicsPipeline *GetDither041Pipeline()
+{
+    const int slot = SampleSlotForCount(g_pipeline_sample_count);
+    if (g_dither041_pipeline[slot] == nullptr && !g_dither041_pipeline_failed[slot])
+    {
+        g_dither041_pipeline_failed[slot] = !CreatePipelineVariant(
+            &g_dither041_pipeline[slot], false, false, GS_DEPTH_ALWAYS, false,
+            false, GS_BLEND_ALPHA, MESH_PIPELINE_STREAMED, false,
+            g_pipeline_sample_count, false, false, true);
+    }
+    return g_dither041_pipeline[slot];
 }
 
 /*
@@ -11353,7 +11409,8 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
                        Uint32 target_width, Uint32 target_height,
                        bool streamed_ready, bool mesh_colours_ready,
                        bool animated_vertices_ready,
-                       size_t first, size_t last, bool visibility = false)
+                       size_t first, size_t last, bool visibility = false,
+                       bool dither_capture_ready = false)
 {
     if (first >= last || last > g_draws.size())
     {
@@ -11458,11 +11515,17 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
         bool depth_test = draw.depth_test &&
             (!g_dbg_nodepth || draw.blend_mode == GS_BLEND_DEPTH_ONLY);
         const MeshPipelineLayout layout = DrawPipelineLayout(draw);
+        const Dither041Request *dither = draw.dither041 >= 0
+            ? &g_dither041_requests[(size_t)draw.dither041] : nullptr;
         SDL_GPUGraphicsPipeline *pipeline;
         if (visibility)
         {
             pipeline = GetVisibilityPipeline(layout,
                 draw.indexed_mesh || draw.transform_mesh, draw.depth_compare);
+        }
+        else if (draw.dither041 >= 0)
+        {
+            pipeline = dither_capture_ready ? GetDither041Pipeline() : nullptr;
         }
         else if (draw.finder_mask)
         {
@@ -11592,8 +11655,16 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
 
         SDL_PushGPUVertexUniformData(cmd, 0, &g_uniforms,
                                      (Uint32)sizeof(g_uniforms));
-        SDL_PushGPUFragmentUniformData(cmd, 0, &g_uniforms,
-                                       (Uint32)sizeof(g_uniforms));
+        if (dither != nullptr)
+        {
+            SDL_PushGPUFragmentUniformData(cmd, 0, &dither->uniforms,
+                                           sizeof(dither->uniforms));
+        }
+        else
+        {
+            SDL_PushGPUFragmentUniformData(cmd, 0, &g_uniforms,
+                                           (Uint32)sizeof(g_uniforms));
+        }
         if (draw.fragment_lighting && !visibility)
         {
             if (draw.fragment_light_index >= g_fragment_light_states.size())
@@ -11642,7 +11713,12 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
         /* Slot 1 is uAuxTexture.  A receiver samples the shadow map through it
          * -- clamped, so the projector's edge does not wrap round the map --
          * and everything else leaves it on the white 1x1. */
-        if (draw.shadow_receiver)
+        if (dither != nullptr)
+        {
+            samplers[1].texture = g_capture_slots[(size_t)dither->capture_slot].texture;
+            samplers[1].sampler = g_samplers[0][0][0][0];
+        }
+        else if (draw.shadow_receiver)
         {
             samplers[1].texture = g_shadow_texture;
             samplers[1].sampler = g_samplers[0][0][1][1];
@@ -12707,6 +12783,7 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
         size_t next_point = 0;
         int active_work = kWorkTargetScene;
         bool work_clear = false;
+        bool dither_capture_ready = false;
         /* Repeats retain target switches and present-dependent captures. */
         const auto skip_repeat_points = [&]() {
             while (repeat && next_point < point_count &&
@@ -12777,7 +12854,7 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                 DrawQueuedSprites(pass, cmd, render_width, render_height,
                                   vertices_uploaded, colours_ready,
                                   animated_vertices_ready, segment_start,
-                                  segment_end);
+                                  segment_end, false, dither_capture_ready);
                 SDL_EndGPURenderPass(pass);
 
                 /* Depth clears on the first real pass, even after a capture. */
@@ -12843,8 +12920,12 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                 }
                 else if (point.room_glow < 0)
                 {
-                    RecordGsCapture(cmd, scene_source, render_width,
-                                    render_height, point);
+                    const bool captured = RecordGsCapture(
+                        cmd, scene_source, render_width, render_height, point);
+                    if (point.dither041)
+                    {
+                        dither_capture_ready = captured;
+                    }
                 }
                 else if ((size_t)point.room_glow < g_room_glow_requests.size())
                 {
@@ -14247,6 +14328,7 @@ void ReiPan_RendererBeginFrame(void)
     }
     g_scene_capture_count = 0;
     g_capture_points.clear();
+    g_dither041_requests.clear();
     g_room_glow_requests.clear();
     /* A frame never starts inside a work frame or an alpha-test scope; a
      * caller that left one open loses it here rather than in the next frame. */
@@ -16350,6 +16432,89 @@ int ReiPan_RendererFilmGrainBegin(int alpmx, int colmx)
 void ReiPan_RendererFilmGrainEnd(void)
 {
     g_film_grain_active = false;
+}
+
+int ReiPan_RendererDrawDither0x41(const sceGsTex0 *tex0, const sceGsTex1 *tex1,
+                                 const float *xy, const ReiPanDitherPass passes[3],
+                                 unsigned int z,
+                                 unsigned char r, unsigned char g, unsigned char b)
+{
+    if (!g_frame_active || g_work_frame_slot >= 0)
+    {
+        return 0;
+    }
+
+    const int slot = DeclareCaptureSlot(kCaptureAddrDither, kLogicalWidth,
+                                        kLogicalHeight);
+    if (slot < 0 || g_capture_slots[(size_t)slot].texture == nullptr)
+    {
+        return 0;  // Allocated by the renderer at the next frame boundary.
+    }
+
+    SDL_GPUTexture *texture = g_film_grain_sheet;
+    int width = g_film_grain_sheet_size;
+    int height = g_film_grain_sheet_size;
+    float uv_width = g_film_grain_tex_w;
+    float uv_height = g_film_grain_tex_h;
+    const bool native_grain = g_film_grain_active && texture != nullptr;
+    if (!native_grain)
+    {
+        // The original indexed sheet stores unscaled GS alpha in its CLUT.
+        TextureEntry *entry = GetTextureRawAlpha(tex0);
+        if (entry == nullptr || entry->texture == nullptr)
+        {
+            return 0;
+        }
+        texture = entry->texture;
+        width = entry->width;
+        height = entry->height;
+        uv_width = (float)width;
+        uv_height = (float)height;
+    }
+
+    Dither041Request request{};
+    request.capture_slot = slot;
+    request.uniforms.alpha[3] = native_grain ? 128.0f : 255.0f;
+    for (int i = 0; i < 3; ++i)
+    {
+        const unsigned short *uv = passes[i].uv;
+        request.uniforms.uv[i][0] = uv[0] / (16.0f * uv_width);
+        request.uniforms.uv[i][1] = uv[1] / (16.0f * uv_height);
+        request.uniforms.uv[i][2] = uv[2] / (16.0f * uv_width);
+        request.uniforms.uv[i][3] = uv[3] / (16.0f * uv_height);
+        request.uniforms.alpha[i] = passes[i].alpha;
+    }
+
+    const float quad_uv[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+    ReiPan_RendererSetGs2dDepth(z);
+    const Gs2dDepth depth = ConsumeGs2dDepth();
+    SpriteVertex vertices[4];
+    BuildQuadVertices(vertices, xy, quad_uv, 1.0f, 1.0f,
+                      Ps2ColorToFloat(r), Ps2ColorToFloat(g), Ps2ColorToFloat(b),
+                      1.0f, depth.ndc_z);
+
+    const size_t draw_index = g_draws.size();
+    // With TEX1's fixed LOD of zero, MMAG selects the base-level filter.
+    const bool linear = tex1->MMAG != 0;
+    QueueQuad(texture, width, height, vertices, true, true, linear, linear,
+              DRAW_SOURCE_GENERIC, depth.test, depth.compare);
+    if (g_draws.size() != draw_index + 1)
+    {
+        return;
+    }
+
+    CapturePoint point{};
+    point.draw_index = draw_index;
+    point.dst_slot = slot;
+    point.src_slot = -1;
+    point.every_present = true;
+    point.dither041 = true;
+    g_capture_points.push_back(point);
+    g_scene_capture_count++;
+
+    g_draws.back().dither041 = (int)g_dither041_requests.size();
+    g_dither041_requests.push_back(request);
+    return 1;
 }
 
 /*

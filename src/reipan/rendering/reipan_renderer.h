@@ -565,6 +565,19 @@ float ReiPan_RendererGetAlphaCutoff(void);
 int  ReiPan_RendererFilmGrainBegin(int alpmx, int colmx);
 void ReiPan_RendererFilmGrainEnd(void);
 
+typedef struct ReiPanDitherPass
+{
+    unsigned short uv[4];  // Left, top, right and bottom, in 1/16 texel.
+    unsigned char alpha;  // Original GS vertex alpha.
+} ReiPanDitherPass;
+
+/* Composite the three SubDither3 passes that use GS ALPHA=0x41, in order,
+ * over the scene at this point in the draw queue. */
+int ReiPan_RendererDrawDither0x41(const sceGsTex0 *tex0, const sceGsTex1 *tex1,
+                                 const float *xy, const ReiPanDitherPass passes[3],
+                                 unsigned int z,
+                                 unsigned char r, unsigned char g, unsigned char b);
+
 /* Where the VU1 light image is evaluated.  All three modes run the SAME law --
  * the kernel is one body, in resources/shaders/hlsl/reipan_vu1_lighting.hlsli,
  * mirrored on the CPU by gra3dCalcVu1VertexColor() -- so these choose a

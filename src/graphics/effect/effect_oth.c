@@ -2075,26 +2075,62 @@ void SubDither3(int type, float alp, float spd, u_char alpmx, u_char colmx)
     ds.b      = b;
 
     ReiPan_RendererFilmGrainBegin(alpmx, colmx);    // PC
-    ds.u1  = (u_short)(int)(dither3_cx * 16.0f);
-    ds.v1  = (u_short)(int)(dither3_cy * 16.0f);
-    ds.u2  = (u_short)(int)((dither3_cx + uspan) * 16.0f);
-    ds.v2  = (u_short)(int)((dither3_cy + vspan) * 16.0f);
-    ds.alp = (u_char)(int)((Vu0Sinf((dither3_cnf * 3.1415927f) / 180.0f) + 1.0f) * alp);
-    EffDispSprD2Direct(&ds);
-
-    ds.u1  = (u_short)(int)((dither3_cx + 64.0f) * 16.0f);
-    ds.v1  = (u_short)(int)(dither3_cy * 16.0f);
-    ds.u2  = (u_short)(int)((dither3_cx + uspan + 64.0f) * 16.0f);
-    ds.v2  = (u_short)(int)((dither3_cy + vspan) * 16.0f);
-    ds.alp = (u_char)(int)((Vu0Sinf(((dither3_cnf + 120.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp);
-    EffDispSprD2Direct(&ds);
-
-    ds.u1  = (u_short)(int)(dither3_cx * 16.0f);
-    ds.v1  = (u_short)(int)((dither3_cy + 64.0f) * 16.0f);
-    ds.u2  = (u_short)(int)((dither3_cx + uspan) * 16.0f);
-    ds.v2  = (u_short)(int)((dither3_cy + vspan + 64.0f) * 16.0f);
-    ds.alp = (u_char)(int)((Vu0Sinf(((dither3_cnf + 240.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp);
-    EffDispSprD2Direct(&ds);
+    ReiPanDitherPass passes[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        const float x = dither3_cx + (i == 1 ? 64.0f : 0.0f);
+        const float y = dither3_cy + (i == 2 ? 64.0f : 0.0f);
+        passes[i].uv[0] = (u_short)(int)(x * 16.0f);
+        passes[i].uv[1] = (u_short)(int)(y * 16.0f);
+        passes[i].uv[2] = (u_short)(int)((dither3_cx + uspan + (i == 1 ? 64.0f : 0.0f)) * 16.0f);
+        passes[i].uv[3] = (u_short)(int)((dither3_cy + vspan + (i == 2 ? 64.0f : 0.0f)) * 16.0f);
+        const float phase = (dither3_cnf + i * 120.0f) * 3.1415927f / 180.0f;
+        passes[i].alpha = (u_char)(int)((Vu0Sinf(phase) + 1.0f) * alp);
+    }
+    if (ds.alpreg == 0x41)
+    {
+        const GS_REG_SET regs[6] = {
+            {ds.alpreg, SCE_GS_ALPHA_1},
+            {ds.tex1, SCE_GS_TEX1_1},
+            {ds.clmp, SCE_GS_CLAMP_1},
+            {ds.test, SCE_GS_TEST_1},
+            {ds.zbuf, SCE_GS_ZBUF_1},
+            {ds.texa, SCE_GS_TEXA},
+        };
+        SetGsRegsCached(regs, 6, 1);
+        const float xy[8] = {
+            ds.x, ds.y, ds.x + ds.w, ds.y,
+            ds.x, ds.y + ds.h, ds.x + ds.w, ds.y + ds.h,
+        };
+        if (!ReiPan_RendererDrawDither0x41((const sceGsTex0 *)&ds.tex0,
+                                          (const sceGsTex1 *)&ds.tex1, xy, passes,
+                                          ds.z, ds.r, ds.g, ds.b))
+        {
+            // Preserve the existing host draw if the ordered scene capture is
+            // unavailable. It uses the renderer's usual approximate blend.
+            for (const ReiPanDitherPass &pass : passes)
+            {
+                ds.u1 = pass.uv[0];
+                ds.v1 = pass.uv[1];
+                ds.u2 = pass.uv[2];
+                ds.v2 = pass.uv[3];
+                ds.alp = pass.alpha;
+                EffDispSprD2Direct(&ds);
+            }
+        }
+    }
+    else
+    {
+        for (const ReiPanDitherPass &pass : passes)
+        {
+            ds.u1 = pass.uv[0];
+            ds.v1 = pass.uv[1];
+            ds.u2 = pass.uv[2];
+            ds.v2 = pass.uv[3];
+            ds.alp = pass.alpha;
+            EffDispSprD2Direct(&ds);
+        }
+    }
     ReiPan_RendererFilmGrainEnd();      // PC
 
 step:
