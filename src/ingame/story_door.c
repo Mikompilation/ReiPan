@@ -45,7 +45,7 @@
 #include "ingame/enemy/random_ghost.h"            // RandGhostAreaChange
 #include "ingame/sound/snd_ctrl.h"                      // SndSePlay, SndSeBank*
 #include "ingame/story_menu.h"                          // LockTblInc / Dec, IsLockTblOn
-#include "system/eeiop/cd_file_dat.h"                   // AREA_DATA_ECB
+#include "system/eeiop/cddat.h"                         // AREA_DATA_ECB, CdDatIsJapanese
 #include "system/os/eecdvd.h"                           // LoadReq
 #include "system/os/sys_heap.h"                         // GetSystemHeapWrkP
 #include "system/pad/pad_ctrl.h"                        // CheckPadTrgPlaySe, pad_key
@@ -836,7 +836,9 @@ int MapDoorModeClose(void)
         {
             map_door_win = new CWindowMsg;
             map_door_win->Open();
-            map_door_win->StartMsg(0x82, msg, 1);
+            // SLPS-25544's locked-door messages are in group 0x81.
+            const int group = CdDatIsJapanese() ? 0x81 : 0x82;
+            map_door_win->StartMsg(group, msg, 1);
             map_door_win->SetAutoClose(1);
             map_door_step = MapDoorModeMsgOpen;
         }

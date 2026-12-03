@@ -27,6 +27,7 @@
 #include "system/b2d/B2dCtl.h"
 #include "system/b2d/B2dSpr.h"          // B2dSprGetPartData, B2dSprSetDisp/Pos, B2dSprFreeze*
 #include "system/b2d/BpCtl.h"           // BpPlayLabel, BpCtl*, B2dDrawSpriteDirect
+#include "system/eeiop/cddat.h"         // CdDatIsJapanese
 #include "system/pad/pad.h"             // pad_wrk, PadIsPressMode
 #include "system/pad/pad_ctrl.h"        // pad_key, CheckPadTrgPlaySe, CheckPadRptPlaySe
 #include "ingame/menu/menu_mouse.h"    // PC: the mouse in menus
@@ -1123,7 +1124,8 @@ static YES_NO yes_no;                           /* bss 0x391898 */
 // FF3 0x0014eef0
 void YesNoSetMsg(int msg0, int msg1)
 {
-    yes_no.msg0 = msg0;
+    // Save, load and album prompts use bank 0x82 on the Japanese disc.
+    yes_no.msg0 = msg0 == 0x83 && CdDatIsJapanese() ? 0x82 : msg0;
     yes_no.msg1 = msg1;
 }
 
