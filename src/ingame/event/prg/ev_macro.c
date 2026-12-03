@@ -19,6 +19,7 @@
 #include "ingame/event/prg/ev_exe.h"            // EV_EXE_CTRL, EvExeRelease, SetEventExeStatus
 #include "ingame/event/prg/ev_get.h"            // EvGetCmdArgs
 #include "ingame/event/prg/ev_open.h"           // EventSetCloseCondition
+#include "system/eeiop/cddat.h"                 // CdDatIsJapanese
 
 // ══════════════════════════════════════════════════════════════════════
 // The command table (data 0x3556b8, FF2 ev_exe_wrk). Row n is opcode n:
@@ -264,6 +265,26 @@ static EV_EXE_WRK ev_exe_wrk[EV_EXE_WRK_NUM] = {    // data 0x3556b8
     { 234, EvBgSeStop,                4, "4",       "BG_SE_STOP" },
 };
 
+// On SLPS-25544 opcode 137 is an eight-byte no-op. Preserve its authored
+// byte layout so following commands stay aligned, without importing the
+// subtitle system or changing the European handler.
+static int EvJapaneseCommand137Noop(EV_EXE_CTRL *ctrl)
+{
+    (void)ctrl;
+    return 1;
+}
+
+static const EV_EXE_WRK *EventCommand(int com)
+{
+    static const EV_EXE_WRK jp_command_137 =
+        {137, EvJapaneseCommand137Noop, 8, "1124", "JP_NATIVE_COMMAND_137"};
+    if (com == jp_command_137.label && CdDatIsJapanese())
+    {
+        return &jp_command_137;
+    }
+    return &ev_exe_wrk[com];
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // Every macro control back to its start (EventExeInit). FF3 0x0019b4a8;
 // FF2 EventMacroInit (FF3 adds the ghost tables).
@@ -325,8 +346,9 @@ static u_char EventExeCmdCall(int com, EV_EXE_CTRL *ctrl)
     int args[0x20];                     // 0x80 bytes of stack on the EE
 
     ctrl->args = args;
-    EvGetCmdArgs(args, ctrl->event_addr, ev_exe_wrk[com].fmt);
-    return (u_char)ev_exe_wrk[com].func(ctrl);
+    const EV_EXE_WRK *command = EventCommand(com);
+    EvGetCmdArgs(args, ctrl->event_addr, command->fmt);
+    return (u_char)command->func(ctrl);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -354,14 +376,14 @@ void EventExeFuncCall(EV_EXE_CTRL *ctrl)
         if (com >= EV_COM_IF && com <= EV_COM_ENDIF) {
             ctrl->cond_size = 0;
             EventExeCmdCall(com, ctrl);
-            ctrl->event_addr += ctrl->cond_size + ev_exe_wrk[com].size;
+            ctrl->event_addr += ctrl->cond_size + EventCommand(com)->size;
         }
         else if (com == EV_COM_END) {
             loop_flg = 0;
             Event_EvEnd(ctrl);
         }
         else if (ctrl->if_state == EV_IF_FALSE || ctrl->if_state == EV_IF_DONE) {
-            ctrl->event_addr += ev_exe_wrk[com].size;
+            ctrl->event_addr += EventCommand(com)->size;
         }
         else {
             ret = EventExeCmdCall(com, ctrl);
@@ -370,7 +392,7 @@ void EventExeFuncCall(EV_EXE_CTRL *ctrl)
             }
             else if (ret == 1) {
                 ctrl->process = 0;
-                ctrl->event_addr += ev_exe_wrk[com].size;
+                ctrl->event_addr += EventCommand(com)->size;
             }
         }
     } while (loop_flg);
@@ -382,5 +404,5 @@ void EventExeFuncCall(EV_EXE_CTRL *ctrl)
 
 const EV_EXE_WRK *EvMacroGetWrk(int com)
 {
-    return com >= 0 && com < EV_EXE_WRK_NUM ? &ev_exe_wrk[com] : nullptr;
+    return com >= 0 && com < EV_EXE_WRK_NUM ? EventCommand(com) : nullptr;
 }
