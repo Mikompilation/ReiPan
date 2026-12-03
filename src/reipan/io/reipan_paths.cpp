@@ -403,6 +403,8 @@ std::string ExistingIsoSpelling(const std::string &path)
  * with what it describes beside it -- the disc's IMG_BD.BIN or either spelling of
  * an extracted tree.  Each file with or without its ";1".
  */
+int FindGameBeside(const std::string &archive, const std::string &folder);
+
 bool LooksLikeDataRoot(const std::string &dir)
 {
     const std::string root = WithTrailingSlash(dir);
@@ -411,9 +413,9 @@ bool LooksLikeDataRoot(const std::string &dir)
     {
         return false;
     }
-    return !ExistingIsoSpelling(root + "IMG_BD.BIN").empty() ||
-           DirExists(root + "bin/data") ||
-           DirExists(root + "bin2/data");
+    const std::string archive = ExistingIsoSpelling(root + "IMG_BD.BIN");
+    return (!archive.empty() && FindGameBeside(archive, root) == REIPAN_GAMEFILE_OK) ||
+           DirExists(root + "bin/data") || DirExists(root + "bin2/data");
 }
 
 /*
@@ -442,10 +444,10 @@ uint32_t TableWord(const std::vector<unsigned char> &table, uint64_t offset)
 
 /*
  * Is `table` a ZERO3.FHD this port can play, of an archive `archive_size` bytes
- * long?  Game code names files by the numbers in cd_file_dat.h, which were taken
- * from the European disc, so a table with any other count is another release
- * whose numbers mean other files.  An entry reaching past the archive means the
- * archive is not all there.  (A label has no file: size -1, and sector -1.)
+ * long? The European layout uses CD_FILE_DAT directly. The Japanese layout
+ * uses the known retail FHD and resolves logical IDs through the disc index.
+ * An entry reaching past the archive means the archive is cut short.
+ * Labels and absent files have size -1.
  */
 int CheckFileTable(const std::vector<unsigned char> &table, uint64_t archive_size)
 {
@@ -456,10 +458,15 @@ int CheckFileTable(const std::vector<unsigned char> &table, uint64_t archive_siz
     }
     std::memcpy(&header, table.data(), sizeof(header));
 
-    const uint64_t count = (uint64_t)CD_FILE_DAT_NUM;
+    if (header.magic != CDDAT_FHD_MAGIC ||
+        (header.file_num != CD_FILE_DAT_NUM && !CdDatIsJapaneseTable(table.data(), table.size())))
+    {
+        return REIPAN_GAMEFILE_OTHER_RELEASE;
+    }
+
+    const uint64_t count = (uint64_t)header.file_num;
     const uint64_t tables = count * sizeof(uint32_t);
-    if (header.magic != CDDAT_FHD_MAGIC || header.file_num != CD_FILE_DAT_NUM ||
-        (uint64_t)header.size_tbl + tables > table.size() ||
+    if ((uint64_t)header.size_tbl + tables > table.size() ||
         (uint64_t)header.cmp_tbl + tables > table.size() ||
         (uint64_t)header.lba_tbl + tables > table.size())
     {

@@ -116,6 +116,7 @@
 #include "ingame/subtitle/subtitle.h"           // SubTitle*
 #include "ingame/ingame_wrk.h"                  // ingame_wrk, title_start_flg, TitleMenuIsItemOpen
 #include "system/pad/pad_ctrl.h"                // PadLock*, CheckPadTrgPlaySe, pad_key
+#include "system/eeiop/cddat.h"                 // CdDatFromNativeFile
 #include "system/eeiop/snd_3d.h"                // SND_3D_SET
 #include "system/eeiop/snd_buffer.h"            // SndBufPause / Restart
 #include "system/eeiop/stream_auto.h"           // StreamAuto*
@@ -183,7 +184,7 @@ int EvMoviePlay(EV_EXE_CTRL *ctrl)
 
 int EvDisp2DStart(EV_EXE_CTRL *ctrl)
 {
-    int pic  = ctrl->args[1];
+    int pic  = CdDatFromNativeFile(ctrl->args[1]);
     int msg0 = ctrl->args[4];
     int msg1 = ctrl->args[5];
 
@@ -2669,21 +2670,24 @@ int EvGetDevelopFilm(EV_EXE_CTRL *ctrl)
 
 int EvSoundLoad(EV_EXE_CTRL *ctrl)
 {
-    ev_seRegisterFile(ctrl->args[0], ctrl->args[1], 1);
+    const int file = CdDatFromNativeFile(ctrl->args[1]);
+    if (file >= 0 || !CdDatIsJapanese())
+        ev_seRegisterFile(ctrl->args[0], file, 1);
     return 1;
 }
 
 // FF3 0x001a19c8
 int EvSoundPreloadRegist(EV_EXE_CTRL *ctrl)
 {
-    ev_seRegisterFile(ctrl->args[0], ctrl->args[1], 1);
-    return 1;
+    return EvSoundLoad(ctrl);
 }
 
 // FF3 0x001a19f8
 int EvSoundRelease(EV_EXE_CTRL *ctrl)
 {
-    ev_seDeleteFile(ctrl->args[0], ctrl->args[1]);
+    const int file = CdDatFromNativeFile(ctrl->args[1]);
+    if (file >= 0 || !CdDatIsJapanese())
+        ev_seDeleteFile(ctrl->args[0], file);
     return 1;
 }
 
@@ -3675,16 +3679,20 @@ static void EvBankSoundSub(u_int se, SND_3D_SET *set)
     int bank;
     int sound_id;
 
-    bank = (int)(se >> 16);
+    bank = CdDatFromNativeFile((int)(se >> 16));
+    if (bank < 0)
+        return;
+    const u_int mapped_se = ((u_int)bank << 16) | (se & 0xffff);
     if (SndSeBankIsEntry(bank) != 0 && SndSeBankIsLoaded(bank) != 0) {
-        sound_id = SndSePlay(se, 100, 0x1000, 0, set, 0);
-        if (SndSeIsLoop(se) != 0) {
+        sound_id = SndSePlay(mapped_se, 100, 0x1000, 0, set, 0);
+        if (SndSeIsLoop(mapped_se) != 0) {
+            // SOUND_STOP identifies the sound by the script's original ID.
             Regist_SoundID(sound_id, (int)se, 0);
         }
         return;
     }
 
-    SndSeAutoPlay(se, 100, 0x1000, 0, set, 0);
+    SndSeAutoPlay(mapped_se, 100, 0x1000, 0, set, 0);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -4053,9 +4061,14 @@ int EvStreamPreload(EV_EXE_CTRL *ctrl)
     file_label = ctrl->args[1];
     loop = ctrl->args[0];
 
+    const int file = CdDatFromNativeFile(file_label);
+    const int header = CdDatFromNativeFile(file_label + 1);
+    if (CdDatIsJapanese() && (file < 0 || header < 0))
+        return 1;
+
     id = -1;
     if (IsRegist_StreamID(file_label) == 0) {
-        id = StreamAutoPreloadPitch(file_label, file_label + 1, 0xe, 0, loop, 0x3200, 0, nullptr, 0x1000);
+        id = StreamAutoPreloadPitch(file, header, 0xe, 0, loop, 0x3200, 0, nullptr, 0x1000);
     }
     Regist_StreamID(id, file_label, EV_STREAM_ST_PRELOAD);
     return 1;
@@ -4124,7 +4137,9 @@ int EvMapStreamStop(EV_EXE_CTRL *ctrl)
 
 int EvMapStreamChange(EV_EXE_CTRL *ctrl)
 {
-    map_bgmChangeTbl(ctrl->args[0], ctrl->args[1]);
+    const int file = CdDatFromNativeFile(ctrl->args[1]);
+    if (file >= 0 || ctrl->args[1] < 0 || !CdDatIsJapanese())
+        map_bgmChangeTbl(ctrl->args[0], file);
     return 1;
 }
 
@@ -4487,7 +4502,11 @@ int EvStreamPlaySub(int file_label, int priority, int effect, int loop, int vol,
     memset(&set, 0, sizeof(set));
     s3s = (pos != nullptr) ? &set : nullptr;
     set.pos = pos;
-    return StreamAutoPlayPitch(file_label, file_label + 1, priority, effect, loop, vol, in_time, s3s, pitch);
+    const int file = CdDatFromNativeFile(file_label);
+    const int header = CdDatFromNativeFile(file_label + 1);
+    if (CdDatIsJapanese() && (file < 0 || header < 0))
+        return -1;
+    return StreamAutoPlayPitch(file, header, priority, effect, loop, vol, in_time, s3s, pitch);
 }
 
 // ──────────────────────────────────────────────────────────────────────

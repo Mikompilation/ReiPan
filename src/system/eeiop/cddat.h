@@ -62,7 +62,23 @@ static_assert(sizeof(CDDAT_NAME) == 0x8, "CDDAT_NAME size");
 static_assert(offsetof(CDDAT_NAME, name) == 0x4, "CDDAT_NAME.name");
 
 void  cddatSetHeader(CDDAT_HEADER *hdr);                // FF3 0x0026f340
-void  cddatInit(const char *pc_path, void *fhd);        // FF3 0x0026f3d8: from ee_iopInit
+bool  cddatInit(const char *pc_path, void *fhd, size_t size); // FF3 0x0026f3d8
+
+// The engine keeps the logical IDs in CD_FILE_DAT. Files unique to the
+// Japanese pressing have logical IDs above the end of that enum.
+enum CdFileJapaneseOnly
+{
+    CD_FILE_JP_TES_PHF = CD_FILE_DAT_NUM,
+    CD_FILE_JP_TES2_PHF,
+    CD_FILE_JP_HYOUKA_PHF,
+    CD_FILE_JP_SAVEPOINT_GENJITU_PHF,
+    CD_FILE_JP_LOGICAL_COUNT
+};
+
+bool  CdDatIsJapaneseTable(const void *fhd, size_t size);
+bool  CdDatIsJapanese(void);
+// Translate a disc-authored file number at the data's point of use.
+int   CdDatFromNativeFile(int file_no);
 char  GetFileExtLabel(int file_no);                     // FF3 0x0026f410
 int   GetFileNum(void);                                 // FF3 0x0026f430
 int   GetFileStartSector(int file_no);                  // FF3 0x0026f440: 0 without a data image

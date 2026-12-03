@@ -77,7 +77,7 @@ int ReiPan_PathHasGameFiles(void);
 #define REIPAN_GAMEFILE_NOT_AN_IMAGE  2 /* no ISO 9660 volume in it                */
 #define REIPAN_GAMEFILE_NOT_THE_GAME  3 /* a disc image without the game's files   */
 #define REIPAN_GAMEFILE_CUT_SHORT     4 /* the game's files run past the end of it */
-#define REIPAN_GAMEFILE_OTHER_RELEASE 5 /* ZERO3.FHD is not the table of SLES-53825 */
+#define REIPAN_GAMEFILE_OTHER_RELEASE 5 /* unsupported ZERO3.FHD layout          */
 #define REIPAN_GAMEFILE_NO_TABLE      6 /* IMG_BD.BIN without ZERO3.FHD beside it  */
 
 /*
