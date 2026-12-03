@@ -16466,7 +16466,8 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
 
 void ReiPan_RendererDrawSolidTriangles2D(const float *xy,
                                          const unsigned char *rgba,
-                                         int vertex_count)
+                                         int vertex_count,
+                                         const unsigned int *gs_z)
 {
     std::vector<SpriteVertex> vertices;
 
@@ -16476,6 +16477,7 @@ void ReiPan_RendererDrawSolidTriangles2D(const float *xy,
         return;
     }
 
+    const float depth = gs_z != nullptr ? Gs2dZToNdc(*gs_z) : 0.0f;
     vertices.resize((size_t)vertex_count);
     for (int i = 0; i < vertex_count; i++)
     {
@@ -16490,12 +16492,13 @@ void ReiPan_RendererDrawSolidTriangles2D(const float *xy,
         vertex.colour[3] = Ps2AlphaToFloat(rgba[i * 4 + 3]);
         vertex.position[0] = ScreenXToClip(xy[i * 2 + 0]);
         vertex.position[1] = ScreenYToClip(xy[i * 2 + 1]);
-        vertex.position[2] = 0.0f;
+        vertex.position[2] = depth;
         vertex.position[3] = 1.0f;
     }
 
     QueueTriangleList(g_white_texture, 1, 1, vertices.data(), vertex_count,
-                      false, false);
+                      gs_z != nullptr && Gs2dDepthStageNeeded(), false, true,
+                      nullptr, gs_z != nullptr ? g_gs_alpha_test : nullptr);
 }
 
 static void BuildSolidVertex(SpriteVertex *vertex,

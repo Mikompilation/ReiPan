@@ -6905,6 +6905,13 @@ void SetStarRay(float *bpos, int tp, float sc, int num, float aang)
     SetGsRegCached(0x5000d, SCE_GS_TEST_1, 1);
     SetGsRegCached(0x10a000118ULL, SCE_GS_ZBUF_1, 1);
 
+    // The host does not consume DIRECT packets. Reuse the strip vertices and
+    // GS depth to submit two screen-space triangles under the same draw state.
+    const u_long xy_offset = *GetGsRegCached(SCE_GS_XYOFFSET_1);
+    const int offset_x = (u_short)xy_offset;
+    const int offset_y = (u_short)(xy_offset >> 32);
+    static const int triangle_vertices[6] = {0, 1, 2, 2, 1, 3};
+
     for (f = 0.0f; f < 360.0f; f += ang)
     {
         rad = ((f + aang) * 3.14159274f) / 180.0f;              // rdata 0x36e64c / 0x36e650
@@ -6937,6 +6944,20 @@ void SetStarRay(float *bpos, int tp, float sc, int num, float aang)
             q += 8;
         }
         EndDmaDirectTrans((qword *)(pk + 0x12));
+
+        float xy[6][2];
+        u_char rgba[6][4];
+        for (int vertex = 0; vertex < 6; vertex++)
+        {
+            const int source = triangle_vertices[vertex];
+            xy[vertex][0] = ((int)(u_short)x[source] - offset_x) * (1.0f / 16.0f);
+            xy[vertex][1] = ((int)(u_short)y[source] - offset_y) * (1.0f / 16.0f);
+            rgba[vertex][0] = (u_char)rr;
+            rgba[vertex][1] = (u_char)gg;
+            rgba[vertex][2] = (u_char)bb;
+            rgba[vertex][3] = (u_char)(int)(pos[source][2] * sc);
+        }
+        ReiPan_RendererDrawSolidTriangles2D(&xy[0][0], &rgba[0][0], 6, &z);
     }
 }
 
