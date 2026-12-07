@@ -22,7 +22,7 @@
 #include "main/gphase.h"                // GetGPhaseCtrl, GPHASE_CTRL::SetNext
 #include "reipan/reipan_memory.h"       // PC: ReiPan_GetHostPointer
 #include "system/b2d/BpCtl.h"           // BpCtlMain
-#include "system/eeiop/cd_file_dat.h"   // LANG_SL_PK4
+#include "system/eeiop/cddat.h"         // LANG_SL_PK4, CdDatIsJapanese
 #include "system/os/eecdvd.h"           // LoadReq, IsLoadEndAll
 #include "system/os/system.h"           // GetSysWrk, SYS_WRK::GetLanguage
 #include "system/pad/pad.h"             // pad_wrk
@@ -387,6 +387,12 @@ int init_LangSel_Main(void)
 // FF3 0x001ed5d8.
 int one_LangSel_Main(void)
 {
+    // The Japanese disc has one language and no language-selection assets.
+    if (CdDatIsJapanese())
+    {
+        GetGPhaseCtrl()->SetNext(3, 0);
+        return 1;
+    }
     return LangSelMain() != 0;
 }
 

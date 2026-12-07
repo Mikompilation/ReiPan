@@ -15,6 +15,10 @@
  *  asserts, prints and cddatCompressFileNoUse[No] are gone.
  * ======================================================================== */
 #include "system/eeiop/cddat.h"
+#include "system/eeiop/cd_file_dat_jp.h"
+
+#include <array>
+#include <zlib.h>
 
 #include <stdio.h>                      // snprintf (ReiPan_CdFilePath)
 #include <string.h>                     // strcpy / strcat / strcmp
@@ -25,6 +29,75 @@
 static CDDAT_HEADER *p_cd_dat;          /* sbss gp-0xce0 */
 static char file_full_name[256];        /* bss 0x410eb0: GetFileName's result */
 static char title_root_path[200];       /* bss 0x410fb0: cddatInit's pc_path */
+static bool japanese_table;
+
+namespace
+{
+struct FileRange
+{
+    int logical;
+    int native;
+    int count;
+};
+
+constexpr FileRange japanese_ranges[] = {
+#include "system/eeiop/cd_file_dat_jp_map.inc"
+};
+
+struct JapaneseFileIndex
+{
+    std::array<short, CD_FILE_JP_LOGICAL_COUNT> to_native;
+    std::array<short, CdFileJp::Count> to_logical;
+};
+
+constexpr JapaneseFileIndex MakeJapaneseFileIndex()
+{
+    JapaneseFileIndex index{};
+    index.to_native.fill(-1);
+    index.to_logical.fill(-1);
+    for (const auto &range : japanese_ranges)
+    {
+        for (int i = 0; i < range.count; ++i)
+        {
+            const int logical = range.logical + i;
+            const int native = range.native + i;
+            index.to_native[logical] = static_cast<short>(native);
+            // The first logical ID is the base entry for language aliases.
+            if (index.to_logical[native] < 0)
+                index.to_logical[native] = static_cast<short>(logical);
+        }
+    }
+    return index;
+}
+
+constexpr auto japanese_index = MakeJapaneseFileIndex();
+
+int NativeFileNumber(int file_no)
+{
+    if (file_no < 0 || file_no >= GetFileNum())
+        return -1;
+    return japanese_table ? japanese_index.to_native[file_no] : file_no;
+}
+}
+
+bool CdDatIsJapaneseTable(const void *fhd, size_t size)
+{
+    // Retail SLPS-25544 ZERO3.FHD, with the original archive sector offsets.
+    return size == 276590 &&
+           crc32(0, static_cast<const Bytef *>(fhd), static_cast<uInt>(size)) == 0x6ad84943;
+}
+
+bool CdDatIsJapanese(void)
+{
+    return japanese_table;
+}
+
+int CdDatFromNativeFile(int file_no)
+{
+    if (!japanese_table || file_no < 0)
+        return file_no;
+    return file_no < CdFileJp::Count ? japanese_index.to_logical[file_no] : -1;
+}
 
 // ──────────────────────────────────────────────────────────────────────
 // PC: FF3 rewrites the header's table offsets into EE pointers in place
@@ -61,11 +134,20 @@ void cddatSetHeader(CDDAT_HEADER *hdr)
 // itself before reading the FHD.
 // FF3 0x0026f3d8; from MioPan cddat.c cddatInit (tables now in one image).
 
-void cddatInit(const char *pc_path, void *fhd)
+bool cddatInit(const char *pc_path, void *fhd, size_t size)
 {
+    auto *header = static_cast<CDDAT_HEADER *>(fhd);
+    if (size < sizeof(*header) || header->magic != CDDAT_FHD_MAGIC)
+        return false;
+
+    japanese_table = CdDatIsJapaneseTable(fhd, size);
+    if (!japanese_table && header->file_num != CD_FILE_DAT_NUM)
+        return false;
+
     strcpy(title_root_path, pc_path);
-    cddatSetHeader((CDDAT_HEADER *)fhd);
+    cddatSetHeader(header);
     ReiPanFonts::Prepare();
+    return true;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -74,7 +156,8 @@ void cddatInit(const char *pc_path, void *fhd)
 
 char GetFileExtLabel(int file_no)
 {
-    if (p_cd_dat->ext_lbl != 0)
+    file_no = NativeFileNumber(file_no);
+    if (file_no >= 0 && p_cd_dat->ext_lbl != 0)
     {
         return CdDatTbl<s_char>(p_cd_dat->ext_lbl)[file_no];
     }
@@ -87,7 +170,9 @@ char GetFileExtLabel(int file_no)
 
 int GetFileNum(void)
 {
-    return p_cd_dat->file_num;
+    if (p_cd_dat == nullptr)
+        return 0;
+    return japanese_table ? static_cast<int>(CD_FILE_JP_LOGICAL_COUNT) : p_cd_dat->file_num;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -97,6 +182,9 @@ int GetFileNum(void)
 
 int GetFileStartSector(int file_no)
 {
+    file_no = NativeFileNumber(file_no);
+    if (file_no < 0)
+        return -1;
     if (p_cd_dat->use_cd_image != 0 && p_cd_dat->lba_tbl != 0)
     {
         return CdDatTbl<int>(p_cd_dat->lba_tbl)[file_no];
@@ -122,6 +210,10 @@ int GetFileSectorSize(int file_no)
 
 u_int GetFileSize(int file_no)
 {
+    const int native = NativeFileNumber(file_no);
+    if (native < 0)
+        return (u_int)-1;
+
     // PC: QueryFileSize is empty in retail and leaves size unset; start from
     // "no file" so that branch answers something defined.
     int size = -1;
@@ -132,7 +224,7 @@ u_int GetFileSize(int file_no)
     }
     else
     {
-        size = CdDatTbl<int>(p_cd_dat->size_tbl)[file_no];
+        size = CdDatTbl<int>(p_cd_dat->size_tbl)[native];
     }
 
     if (size == -1)
@@ -150,7 +242,8 @@ u_int GetFileSize(int file_no)
 
 u_int GetFileCmpSize(int file_no)
 {
-    if (p_cd_dat->cmp_tbl == 0)
+    const int native = NativeFileNumber(file_no);
+    if (native < 0 || p_cd_dat->cmp_tbl == 0)
     {
         return 0;
     }
@@ -162,7 +255,7 @@ u_int GetFileCmpSize(int file_no)
         QueryFileSize(file_no, &size);
         return GetAlignUp(size, 4);
     }
-    return CdDatTbl<u_int>(p_cd_dat->cmp_tbl)[file_no] >> 1;
+    return CdDatTbl<u_int>(p_cd_dat->cmp_tbl)[native] >> 1;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -171,7 +264,8 @@ u_int GetFileCmpSize(int file_no)
 
 int cddatIsCmpFile(int file_no)
 {
-    if (p_cd_dat->cmp_tbl != 0)
+    file_no = NativeFileNumber(file_no);
+    if (file_no >= 0 && p_cd_dat->cmp_tbl != 0)
     {
         return (int)(CdDatTbl<u_int>(p_cd_dat->cmp_tbl)[file_no] & 1);
     }
@@ -185,13 +279,13 @@ int cddatIsCmpFile(int file_no)
 
 int cddatSearchFileName(const char *name)
 {
-    if (p_cd_dat->name_tbl != 0 && p_cd_dat->file_num > 0)
+    if (p_cd_dat != nullptr && p_cd_dat->name_tbl != 0 && p_cd_dat->file_num > 0)
     {
         for (int i = 0; i < p_cd_dat->file_num; i++)
         {
             if (strcmp(name, CdDatStr(CdDatTbl<CDDAT_NAME>(p_cd_dat->name_tbl)[i].name)) == 0)
             {
-                return i;
+                return CdDatFromNativeFile(i);
             }
         }
     }
@@ -205,7 +299,8 @@ int cddatSearchFileName(const char *name)
 
 char *GetFileName(int file_no)
 {
-    if (p_cd_dat->name_tbl == 0)
+    file_no = NativeFileNumber(file_no);
+    if (file_no < 0 || p_cd_dat->name_tbl == 0)
     {
         return (char *)"error";
     }
@@ -224,7 +319,8 @@ char *GetFileName(int file_no)
 
 void GetFileNameBuffer(int file_no, char *buf)
 {
-    if (p_cd_dat->name_tbl == 0)
+    file_no = NativeFileNumber(file_no);
+    if (file_no < 0 || p_cd_dat->name_tbl == 0)
     {
         strcpy(buf, "error");
         return;
@@ -249,7 +345,8 @@ void ReiPan_CdFilePath(int file, char *buf, int size)
         return;
     }
     buf[0] = '\0';
-    if (p_cd_dat == nullptr || p_cd_dat->name_tbl == 0 || file < 0 || file >= p_cd_dat->file_num)
+    file = NativeFileNumber(file);
+    if (file < 0 || p_cd_dat->name_tbl == 0)
     {
         return;
     }

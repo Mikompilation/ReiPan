@@ -23,6 +23,7 @@
 #include "outgame/autoload_scr.h"
 #include "reipan/reipan_memory.h"       // PC: ReiPan_GetHostPointer
 #include "system/b2d/BpCtl.h"
+#include "system/eeiop/cddat.h"         // CdDatIsJapanese
 #include "system/os/system.h"           // GetPALMode
 #include "system/pad/pad_ctrl.h"        // CheckPadTrgPlaySe
 #include "system/os/eecdvd.h"         // LoadReq / LoadReqGetAddr / IsLoadEnd / IsLoadEndAll
@@ -278,7 +279,16 @@ int one_Logo_Main(void)
     {
     case 0:
         handle = BpCtlGetHandleByFileNo(LOGO_BP_FILE);
-        label = "T2 in";
+        if (CdDatIsJapanese())
+        {
+            // The Japanese layout begins with TECMO.
+            GetGPhaseCtrl()->leaf->state_cnt = 4;
+            label = "TECMO in";
+        }
+        else
+        {
+            label = "T2 in";
+        }
         break;
 
     case 1: case 3: case 5: case 7: case 9: case 11:

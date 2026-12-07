@@ -23,7 +23,7 @@
 #include "graphics/gs_reg.h"            // GS_REG_SET, SetGsRegsCached, GetGsRegCached
 #include "reipan/reipan_memory.h"       // PC: ReiPan_GetHostPointer
 #include "reipan/rendering/reipan_renderer.h"   // PC: the glyph quad
-#include "system/eeiop/cd_file_dat.h"   // MSG_OBJ
+#include "system/eeiop/cddat.h"         // MSG_OBJ, CdDatIsJapanese
 #include "system/mc/prg/mc_check_card.h"    // GetAccessMemoryCardPort
 #include "system/os/eecdvd.h"           // LoadReq
 #include "system/os/system.h"           // GetSysWrk, SYS_WRK::GetLanguage
@@ -1134,6 +1134,13 @@ int MsgGetLineWidth(u_char *str, u_char **next)
 
 u_char GetFontSize(u_char bank, u_char fn)
 {
+    if (CdDatIsJapanese())
+    {
+        if (bank >= FNTDAT_BANK_NUM || fn >= FONT_W_NUM)
+            return 24;
+        if (bank < 2)
+            return font_w_jp[bank][fn];
+    }
     return (u_char)font_w_tbl[bank][fn];
 }
 

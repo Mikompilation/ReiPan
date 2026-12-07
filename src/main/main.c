@@ -37,6 +37,7 @@
 #include "outgame/option.h"                             // GetOptionWrk / OptionInit / OptionApplySound
 #include "outgame/title_menu.h"                         // TitleMovieFlagClear / TitleMenuFlagSet
 #include "system/b2d/BpCtl.h"                            // B2dSystemInit/End, BpCtlFrameReset
+#include "system/eeiop/cddat.h"                         // CdDatIsJapanese
 #include "system/eeiop/ee_iop.h"                        // ee_iopMain
 #include "system/eeiop/fileload.h"                      // FileLoadCancelAll
 #include "system/os/sys_heap.h"                         // InitCppAndSystemHeap
@@ -95,7 +96,7 @@ void GameSystemStart(void)
     playPssInit();
 
     sys = GetSysWrk();
-    sys->language = GetSystemLanguage();
+    sys->language = CdDatIsJapanese() ? 0 : GetSystemLanguage();
 
     OptionInit(GetOptionWrk());
     B2dSystemInit();

@@ -237,14 +237,20 @@ int ee_iopInit(EEIOP_DEF *def)
         return 0;
     }
     size = sceLseek(fd, 0, SCE_SEEK_END);
-    sceLseek(fd, 0, SCE_SEEK_SET);
-    buffer = ee_iopMalloc(size);
-    if (sceRead(fd, buffer, size) != size)
+    if (size < (int)sizeof(CDDAT_HEADER) || sceLseek(fd, 0, SCE_SEEK_SET) < 0)
     {
+        sceClose(fd);
         return 0;
     }
+    buffer = ee_iopMalloc(size);
+    const bool loaded = buffer != nullptr && sceRead(fd, buffer, size) == size;
     sceClose(fd);
-    cddatInit(def->pc_path, buffer);
+    if (!loaded || !cddatInit(def->pc_path, buffer, size))
+    {
+        if (buffer != nullptr)
+            ee_iopFree(buffer);
+        return 0;
+    }
 
     return 1;
 }

@@ -131,13 +131,13 @@ const char *ProblemText(int result)
                ".cso has to be turned back into an .iso first) or IMG_BD.BIN.";
     case REIPAN_GAMEFILE_NOT_THE_GAME:
         return "That disc image does not hold Fatal Frame III. Choose an image of "
-               "your own European copy of the game.";
+               "your own European or Japanese copy of the game.";
     case REIPAN_GAMEFILE_CUT_SHORT:
         return "That copy is cut short: the game's files run past the end of it. "
                "Copy or dump the disc again.";
     case REIPAN_GAMEFILE_OTHER_RELEASE:
-        return "That is not a copy of Fatal Frame III that ReiPan can read. Only "
-               "the European version works: Project Zero 3, SLES-53825.";
+        return "ReiPan supports the European Project Zero 3 (SLES-53825) and "
+               "the Japanese Zero: Shisei no Koe (SLPS-25544).";
     case REIPAN_GAMEFILE_NO_TABLE:
         return "IMG_BD.BIN needs ZERO3.FHD in the same folder. Copy that from "
                "your disc too, then choose IMG_BD.BIN again.";
