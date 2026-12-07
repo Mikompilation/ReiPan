@@ -418,8 +418,8 @@ static void EffSQHostQuad(u_long tex0, u_long tex1, int x0, int x1, int y0, int 
     {
         xy[i * 2 + 0] = (float)((i & 1) ? x1 : x0) / 16.0f - EFF_GS_ORG + EFF_CX;
         xy[i * 2 + 1] = (float)((i / 2) ? y1 : y0) / 16.0f - EFF_GS_ORG + EFF_CY;
-        uv[i * 2 + 0] = (float)((i & 1) ? tw - 8 : 8) / 16.0f;
-        uv[i * 2 + 1] = (float)((i / 2) ? th - 8 : 8) / 16.0f;
+        uv[i * 2 + 0] = (i & 1) ? (float)tw - 0.5f : 0.5f;
+        uv[i * 2 + 1] = (i / 2) ? (float)th - 0.5f : 0.5f;
     }
     ReiPan_RendererSetGs2dDepth((u_int)z > 0xffffu ? 0xffffu : (u_int)z);
     ReiPan_RendererDrawTexturedQuad((const sceGsTex0 *)&tex0, (const sceGsTex1 *)&tex1,
@@ -1450,7 +1450,7 @@ static void EffSpriteCorners(sceVu0FVECTOR *v, float w, float h)
 // PC: the sprite of EffSpriteSub in world space through the 3D effect path
 // (lw: local -> world), its ST the same 0.01 / 0.99 inset.
 static void EffSpriteHost(sceVu0FMATRIX lw, sceVu0FVECTOR *v, SPRT_DAT *sprt,
-                          u_char r, u_char g, u_char b, u_char a)
+                          u_char r, u_char g, u_char b, u_char a, bool gs_modulate_rgb = false)
 {
     static const float twoby[12] = {
         1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f, 128.0f, 256.0f, 512.0f, 1024.0f, 0.0f
@@ -1468,7 +1468,7 @@ static void EffSpriteHost(sceVu0FMATRIX lw, sceVu0FVECTOR *v, SPRT_DAT *sprt,
         st[i * 2 + 0] = (float)sprt->w * stq[i % 2] / tdw;
         st[i * 2 + 1] = (float)sprt->h * stq[i / 2] / tdh;
     }
-    ReiPan_Graph3dDrawEffectQuad(world, 4, st, r, g, b, a, sprt->tex0, 0);
+    ReiPan_Graph3dDrawEffectQuad(world, 4, st, r, g, b, a, sprt->tex0, 0, gs_modulate_rgb);
 }
 
 // The camera's heading from its position to its target; rotated by rot
@@ -1496,7 +1496,7 @@ void EffCamYawSprite(float rot, float w, float h, SPRT_DAT *sprt, float *pos,
 
 // Each angle goes through NormalizeAngle twice, as in the ROM. FF3 0x001834f8.
 void Eff3DFaceSprite(float rot, float w, float h, SPRT_DAT *sprt, float *pos,
-                     u_char r, u_char g, u_char b, u_char a)
+                     u_char r, u_char g, u_char b, u_char a, bool gs_modulate_rgb)
 {
     GRA3DCAMERA  *cam = gra3dGetCamera();
     sceVu0FVECTOR v[4];
@@ -1515,7 +1515,7 @@ void Eff3DFaceSprite(float rot, float w, float h, SPRT_DAT *sprt, float *pos,
     m[3][2] += pos[2];
     sceVu0MulMatrix(slm, cam->matWorldScreen, m);
     if (EffSpriteSub(sprt, slm, v, r, g, b, a))
-        EffSpriteHost(m, v, sprt, r, g, b, a);
+        EffSpriteHost(m, v, sprt, r, g, b, a, gs_modulate_rgb);
 }
 
 // FF3 0x00183700.

@@ -565,6 +565,19 @@ float ReiPan_RendererGetAlphaCutoff(void);
 int  ReiPan_RendererFilmGrainBegin(int alpmx, int colmx);
 void ReiPan_RendererFilmGrainEnd(void);
 
+typedef struct ReiPanDitherPass
+{
+    unsigned short uv[4];  // Left, top, right and bottom, in 1/16 texel.
+    unsigned char alpha;  // Original GS vertex alpha.
+} ReiPanDitherPass;
+
+/* Composite the three SubDither3 passes that use GS ALPHA=0x41, in order,
+ * over the scene at this point in the draw queue. */
+int ReiPan_RendererDrawDither0x41(const sceGsTex0 *tex0, const sceGsTex1 *tex1,
+                                 const float *xy, const ReiPanDitherPass passes[3],
+                                 unsigned int z,
+                                 unsigned char r, unsigned char g, unsigned char b);
+
 /* Where the VU1 light image is evaluated.  All three modes run the SAME law --
  * the kernel is one body, in resources/shaders/hlsl/reipan_vu1_lighting.hlsli,
  * mirrored on the CPU by gra3dCalcVu1VertexColor() -- so these choose a
@@ -755,7 +768,9 @@ void ReiPan_RendererSet2dAlphaTest(int enable);
  * renderer's reversed-Z, the same route the particle billboard bridge takes.
  * depth_test is the draw env's ZTST: non-zero for GEQUAL, zero for ALWAYS.  A
  * NULL ndc_z with depth_test set would put the whole mesh at mid-depth, so the
- * pair travels together. */
+ * pair travels together. A non-null view_depth supplies the camera-space
+ * depth of each vertex for projected fixed-UV scene geometry. It preserves
+ * affine UV interpolation and uses the live GS alpha test and repeat mode. */
 void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
                                             const float *xy,
                                             const float *uv,
@@ -764,7 +779,8 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
                                             int vertex_count,
                                             int uv_normalised,
                                             int projected,
-                                            int depth_test);
+                                            int depth_test,
+                                            const float *view_depth = nullptr);
 
 /* The Z a 2D primitive carries, straight out of DISP_SPRT / DISP_SQAR.
  *
@@ -833,6 +849,18 @@ void ReiPan_RendererDrawTexturedQuadClamp(const sceGsTex0 *tex0,
                                           unsigned char b,
                                           unsigned char a);
 
+/* Supplies the sky grids GS fog factor at each corner. */
+void ReiPan_RendererDrawTexturedQuadClampFog(const sceGsTex0 *tex0,
+                                             const sceGsTex1 *tex1,
+                                             const float *xy,
+                                             const float *uv,
+                                             const float *fog_f,
+                                             uint64_t clamp,
+                                             unsigned char r,
+                                             unsigned char g,
+                                             unsigned char b,
+                                             unsigned char a);
+
 /* The same quad with a depth.  For an effect particle billboard --
  * screen-space geometry standing in for a 3D primitive the GS depth-tested
  * through its sprite Z.  `view_depth` is the particle's clip w (its view-space
@@ -871,7 +899,8 @@ void ReiPan_RendererSetMirrorWinding(int enabled);
 void ReiPan_RendererDrawSolidQuad(const float *xy, const unsigned char *rgba);
 void ReiPan_RendererDrawSolidTriangles2D(const float *xy,
                                          const unsigned char *rgba,
-                                         int vertex_count);
+                                         int vertex_count,
+                                         const unsigned int *gs_z = nullptr);
 void ReiPan_RendererDrawLine2D(const float *xy,
                                const unsigned char *rgba,
                                float width);
@@ -914,7 +943,8 @@ void ReiPan_RendererDrawBillboardTriangles(const sceGsTex0 *tex0,
                                            const float *rgba,
                                            int vertex_count,
                                            int depth_test,
-                                           float ndc_z_bias = 0.0f);
+                                           float ndc_z_bias = 0.0f,
+                                           bool gs_modulate_rgb = false);
 /* Ties the screen-space draws queued until ReiPan_RendererEndAnchor() to one
  * point in the world: the sprites an effect lays out in 2D around a projected
  * position -- halos, torch fire and smoke, lens-flare ghosts.  Under frame
