@@ -131,6 +131,16 @@
     border-bottom: 1dp #2a3d48;
 }
 
+/* A setting's state in words, under its rows: the help line's voice. */
+.note
+{
+    margin: 4dp 0 2dp 2dp;
+    font-size: 11.5dp;
+    font-style: italic;
+    line-height: 15dp;
+    color: #c9bf9c;
+}
+
 .row
 {
     display: flex;

@@ -9,6 +9,7 @@
 #include "../io/reipan_game_mouse.h"
 #include "../io/reipan_gyro.h"
 #include "../io/reipan_haptics.h"
+#include "../io/reipan_undub.h"
 
 #include "outgame/option.h"             // GetOptionWrk, OptionInit, OptionApplySound
 
@@ -42,6 +43,9 @@ enum class RowKind
     Choice,
     Slider,
     Action,
+    /* A line of text under the rows above it, which the cursor passes over:
+     * what a setting is doing, or why it cannot. */
+    Note,
 };
 
 struct Row
@@ -70,9 +74,14 @@ struct Row
     bool logarithmic = false;
     std::function<std::string(float)> format;
 
-    /* Action. */
+    /* Action.  `action_text`, when set, is what the button says instead,
+     * asked every frame. */
     std::string action;
+    std::function<std::string()> action_text;
     std::function<void()> run;
+
+    /* Note: its text, asked every frame; nothing shows while it is empty. */
+    Text note;
 
     /* Built elements, and what they show, so a refresh only touches what
      * changed. */
@@ -86,7 +95,7 @@ struct Row
 
     bool Selectable() const
     {
-        return kind != RowKind::Heading && IsEnabled();
+        return kind != RowKind::Heading && kind != RowKind::Note && IsEnabled();
     }
     bool IsEnabled() const
     {
@@ -211,6 +220,14 @@ Row Action(const char *label, Text help, const char *action,
     row.help = std::move(help);
     row.action = action;
     row.run = std::move(run);
+    return row;
+}
+
+Row Note(Text text)
+{
+    Row row;
+    row.kind = RowKind::Note;
+    row.note = std::move(text);
     return row;
 }
 
@@ -1335,6 +1352,76 @@ Page CameraPage()
 }
 
 /* ---------------------------------------------------------------------------
+ *  Special -- what the port adds to the game itself.
+ *
+ *  The undub (io/reipan_undub.h): the Japanese voices, sound banks and movies,
+ *  from the player's own Japanese disc.  The disc row opens a file dialog; the
+ *  choice is checked on the game thread and saved with the undub switched on.
+ *  Both apply the next time ReiPan starts, and the note under them says what
+ *  this run plays, or why it cannot.
+ * ------------------------------------------------------------------------ */
+
+/* The end of a long path, so the button keeps its width. */
+std::string TailOf(const std::string &path, size_t keep)
+{
+    if (path.size() <= keep)
+    {
+        return path;
+    }
+    size_t from = path.size() - keep;
+    /* Not in the middle of a UTF-8 sequence. */
+    while (from < path.size() && ((unsigned char)path[from] & 0xC0) == 0x80)
+    {
+        from++;
+    }
+    return "..." + path.substr(from);
+}
+
+Page SpecialPage()
+{
+    Page page{"special", "Special", {}};
+    std::vector<Row> &rows = page.rows;
+
+    rows.push_back(Heading("Undub"));
+    rows.push_back(When(
+        Toggle("Japanese voices",
+               Fixed("The voices, sound effects and movies of the Japanese "
+                     "release, from your Japanese disc, with this release's "
+                     "text and captions. Applies the next time ReiPan starts."),
+               [] { return reipan_config.undub.enabled != 0; },
+               [](bool on) {
+                   reipan_config.undub.enabled = on ? 1 : 0;
+                   ReiPan_ConfigSave();
+               }),
+        [] { return reipan_config.undub.disc[0] != '\0'; }));
+
+    Row disc = Action(
+        "Japanese disc",
+        [] {
+            std::string text =
+                "An image (.iso) of Zero: Shisei no Koe (Japan, SLPS-25544), or "
+                "IMG_BD.BIN copied from it with ZERO3.FHD beside it.";
+            if (reipan_config.undub.disc[0] != '\0')
+            {
+                text += std::string(" Now: ") + reipan_config.undub.disc;
+            }
+            return text;
+        },
+        "Browse", [] { ReiPan_Undub_BrowseForDisc(); });
+    disc.action_text = [] {
+        if (ReiPan_Undub_IsBrowsing() != 0)
+        {
+            return std::string("Choosing...");
+        }
+        const char *path = reipan_config.undub.disc;
+        return path[0] != '\0' ? TailOf(path, 30) : std::string("Browse");
+    };
+    rows.push_back(std::move(disc));
+    rows.push_back(Note([] { return ReiPan_Undub_GetStatus(); }));
+    return page;
+}
+
+/* ---------------------------------------------------------------------------
  *  Building the document.
  * ------------------------------------------------------------------------ */
 
@@ -1351,6 +1438,11 @@ std::string RowRml(const Row &row, int page, int index)
     {
         return "<div class=\"heading\" id=\"" + id + "\">" + Escape(row.label) +
                "</div>";
+    }
+    if (row.kind == RowKind::Note)
+    {
+        return "<div class=\"note hidden\" id=\"" + id + "\"><span id=\"" + id +
+               "-value\"></span></div>";
     }
 
     const char *kind = row.kind == RowKind::Choice   ? "choice"
@@ -1389,6 +1481,7 @@ void BuildPages()
     g_opt.pages.push_back(AudioPage());
     g_opt.pages.push_back(ControlsPage());
     g_opt.pages.push_back(CameraPage());
+    g_opt.pages.push_back(SpecialPage());
 
     using ReiPanRmlCommon::Escape;
     std::string tabs;
@@ -1548,7 +1641,9 @@ std::string ValueText(const Row &row)
     case RowKind::Slider:
         return row.format(row.get_value());
     case RowKind::Action:
-        return row.action;
+        return row.action_text ? row.action_text() : row.action;
+    case RowKind::Note:
+        return row.note ? row.note() : "";
     default:
         return "";
     }
@@ -1558,6 +1653,17 @@ void RefreshRow(Row &row)
 {
     if (row.element == nullptr || row.kind == RowKind::Heading)
     {
+        return;
+    }
+    if (row.kind == RowKind::Note)
+    {
+        const std::string text = ValueText(row);
+        if (row.value != nullptr && text != row.shown_value)
+        {
+            row.value->SetInnerRML(ReiPanRmlCommon::Escape(text));
+            row.element->SetClass("hidden", text.empty());
+            row.shown_value = text;
+        }
         return;
     }
     const int enabled = row.IsEnabled() ? 1 : 0;
@@ -1981,6 +2087,9 @@ void Shutdown()
 
 void Frame()
 {
+    /* What the undub's file dialog chose, checked and saved on this thread. */
+    ReiPan_Undub_ServiceBrowser();
+
     if (!g_opt.open)
     {
         return;

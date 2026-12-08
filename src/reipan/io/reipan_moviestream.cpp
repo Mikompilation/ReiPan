@@ -12,6 +12,7 @@
 
 #include "reipan_file.h"
 #include "reipan_paths.h"
+#include "reipan_undub.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +56,26 @@ int ReiPan_MovieStreamOpen(const ReiPan_MovieStreamReq *req)
     }
 
     ReiPan_MovieStreamClose();
+
+    /* A movie the undub plays from the Japanese disc (reipan_undub.h): there,
+     * never an extracted copy of this release's by the same name. */
+    if (ReiPan_Undub_IsJapaneseSector((uint32_t)req->start_sector))
+    {
+        int64_t offset = 0;
+        g_handle = ReiPan_Undub_OpenArchive((uint32_t)req->start_sector, &offset);
+        if (g_handle == nullptr)
+        {
+            printf("movie: the Japanese disc could not be opened for '%s'\n",
+                   req->file_name != nullptr ? req->file_name : "(unnamed)");
+            return 0;
+        }
+        g_base = (long long)offset;
+        g_size = (long long)req->size;
+        g_pos  = 0;
+        printf("[movie] stream: Japanese disc sector %u, %d bytes\n",
+               (unsigned)req->start_sector - REIPAN_UNDUB_SECTOR_BASE, req->size);
+        return 1;
+    }
 
     /* The extracted file, if this install has one. */
     g_handle = OpenResolved(req->file_name);

@@ -37,6 +37,7 @@
 #include "system/os/eecdvd.h"                   // LoadReq
 #include "system/os/sys_heap.h"                 // GetSystemHeapWrkP
 #include "system/os/system.h"                   // GetPALMode
+#include "reipan/io/reipan_undub.h"             // PC: ReiPan_Undub_RetimeCaptions
 
 #include <string.h>                             // memcpy
 
@@ -69,6 +70,17 @@ void SubTitleDataLoadReq(void)
     if (subtitle_data != nullptr)
     {
         LoadReq(SUBTITLE_OBJ, subtitle_data);
+    }
+}
+
+// PC: one_Boot_Load's loads have landed. With the undub on, the voices are the
+// Japanese recordings, and each caption is timed to its own (reipan_undub.h).
+
+void SubTitleDataLoaded(void)
+{
+    if (subtitle_data != nullptr)
+    {
+        ReiPan_Undub_RetimeCaptions(subtitle_data, GetFileSize(SUBTITLE_OBJ));
     }
 }
 

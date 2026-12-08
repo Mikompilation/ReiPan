@@ -11,6 +11,7 @@
 #include "../reipan/os/reipan_time.h" // ReiPan_GetLocalTime (RTC)
 #include "../reipan/io/reipan_file.h" // host file I/O
 #include "../reipan/io/reipan_paths.h" // the data folder
+#include "../reipan/io/reipan_undub.h" // the Japanese disc's sectors
 
 #define REIPAN_CD_FILE_LSN_BASE 0x71000000u
 #define REIPAN_CD_MAX_FILES     64
@@ -180,6 +181,14 @@ static int CdReadSectors(u_int lsn, u_int sectors, void *buf)
         ReportCdFailure("null destination", lsn, sectors, buf);
         cd_last_error = 1;
         return 0;
+    }
+
+    /* The undub's files are on the Japanese disc, past this archive's end
+     * (reipan_undub.h).  Never a failure: past its end it reads as zeroes. */
+    if (ReiPan_Undub_Read(lsn, buf, (size_t)sectors * 0x800u) >= 0)
+    {
+        cd_last_error = 0;
+        return 1;
     }
 
     file = FindFileByLsn(lsn);

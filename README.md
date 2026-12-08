@@ -100,6 +100,18 @@ tests each motor, and can add the Camera Obscura (the shutter, the charge and
 shutter chances), which the original does not shake for. A controller that Steam
 Input stands in for only has its grips.
 
+## Japanese voices (undub)
+
+With your own copy of the Japanese release, Zero: Shisei no Koe (SLPS-25544),
+ReiPan plays its voices, sound effects and movies in place of the European
+ones, and keeps the European text and captions. Choose the Japanese disc in
+**Options → Special → Japanese disc** -- a disc image (.iso), or IMG_BD.BIN
+copied from it with ZERO3.FHD beside it -- which also switches the undub on;
+**Japanese voices** turns it off and on again. Both apply the next time ReiPan
+starts, and the note under them says what is playing. The captions of the
+spoken lines are timed to the Japanese recordings
+(`tools/undub_captions.py` made the table they use).
+
 ## PS2 save transfer
 
 Open **Settings → PS2 save transfer…** to transfer European, US or Japanese

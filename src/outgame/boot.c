@@ -36,6 +36,7 @@
 
 // unassigned@002590e0 (before subtitle.c): file 0xf11 on the system heap
 void SubTitleDataLoadReq(void);
+void SubTitleDataLoaded(void);          // PC: ingame/subtitle/subtitle.c
 
 
 // ──────────────────────────────────────────────────────────────────────
@@ -136,6 +137,7 @@ int one_Boot_Load(void)
         ScreenEffectDataFree();
         SceneVolDataApply();
         SceneVolDataFree();
+        SubTitleDataLoaded();           // PC: the undub times the captions
         MsgInit();
         GetGPhaseCtrl()->SetNext(14, 0);
         return 1;
