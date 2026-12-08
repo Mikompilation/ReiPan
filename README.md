@@ -1,6 +1,11 @@
 # ReiPan
 Fatal Frame 3 PC Port
 
+![logo](resources/reipan.png)
+
+[![Discord](https://badgen.net/badge/icon/discord?icon=discord&label)](https://discord.gg/Ap4Sfcmwd9)
+![Downloads](https://img.shields.io/github/downloads/Mikompilation/ReiPan/total)
+
 ## Build
 
 Requires a C/C++ compiler, CMake, Make, Git and SDL3's system development
