@@ -1,12 +1,10 @@
 name: Release
 
-# Numbered releases replace the old nightly build. Every push to main that changes what ships
-# becomes the next patch release. Run it by hand (Actions > Release > Run workflow) to raise
-# the minor or major number, to release a commit again, or to publish an exact version such
-# as 1.0.0 (or 1.0.0-rc.1 as a pre-release).
+# Numbered releases replace the old nightly build. They are made by hand only (Actions >
+# Release > Run workflow): pushing to main releases nothing. A run raises the patch, minor or
+# major number of the last release, or publishes an exact version such as 1.0.0 (or
+# 1.0.0-rc.1 as a pre-release).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       bump:
@@ -50,19 +48,17 @@ jobs:
         with:
           fetch-depth: 0   # every tag, to find the last release
 
-      # A push releases only when something that ships changed; a manual run always does.
+      # A run always releases: starting it is the decision.
       - name: Work out the next version
         id: next
         env:
           BUMP: ${{ inputs.bump || 'patch' }}
           VERSION: ${{ inputs.version }}
-          EVENT: ${{ github.event_name }}
         shell: bash   # named explicitly: that adds pipefail, so tee can't hide a failure
         run: |
           args=(--bump "$BUMP")
           VERSION=${VERSION//[[:space:]]/}
           if [ -n "$VERSION" ]; then args+=(--version "$VERSION"); fi
-          if [ "$EVENT" = push ]; then args+=(--if-changed); fi
           bash .github/scripts/next-version.sh "${args[@]}" | tee -a "$GITHUB_OUTPUT"
 
   shaders:

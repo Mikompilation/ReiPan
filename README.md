@@ -19,27 +19,22 @@ configure with `-DREIPAN_COMPILE_SHADERS=OFF`.
 ## Releases
 
 Builds are published as numbered releases (`vMAJOR.MINOR.PATCH`), which replace
-the old nightly build. Every push to `main` that changes what ships (`src/`,
-`resources/`, `extern/`, `cmake/`, `CMakeLists.txt`) becomes the next patch
-release: `.github/workflows/Release.yml` takes the highest `vX.Y.Z` tag, adds one
-(`v0.0.1` first), builds both platforms and publishes the zips under the new tag.
-Docs and tooling pushes release nothing, and a failed build leaves its number
-unused. The last nightly is kept
-as the `nightly-old` pre-release, so its download count stays visible;
-the first numbered release moves it there and writes the nightly total into
-its notes.
+the old nightly build; the last nightly is still up as the `nightly` pre-release.
+Releases are made by hand only: pushing to `main` releases nothing. Run the
+workflow (**Actions → Release → Run workflow**) on `main`, and
+`.github/workflows/Release.yml` takes the highest `vX.Y.Z` tag, raises one part
+of it, builds both platforms and publishes the zips under the new tag. Choose:
 
-Run the workflow by hand (**Actions → Release → Run workflow**) to:
-
-- raise the minor or major number instead (**bump**);
-- release exactly the version you type (**version**, e.g. `1.0.0`), whatever the
+- which part to raise (**bump**): patch by default, or minor or major;
+- or exactly the version to release (**version**, e.g. `1.0.0`), whatever the
   count says. A version with a label (`1.0.0-rc.1`) is published as a
   pre-release, and the count carries on from the last plain `vX.Y.Z`.
 
-A manual run releases `main` only. Releases run one at a time, and GitHub keeps
-only one run waiting: a push to `main` while a release is building replaces a
-manual run that is still waiting, so start that one again once it shows as
-cancelled.
+A run always releases, even when nothing that ships (`src/`, `resources/`,
+`extern/`, `cmake/`, `CMakeLists.txt`) changed since the last release, and a
+failed build leaves its number unused. Releases run one at a time: a run started
+while another is building waits for it, and GitHub keeps only one waiting, so a
+third run cancels the one that was waiting.
 
 Each release lists the **Additions** and **Fixes** since the one before, one
 line per commit. A commit is sorted by its subject: one that starts with *Fix*,
