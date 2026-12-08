@@ -24,6 +24,7 @@
 #include <string.h>                     // strcpy / strcat / strcmp
 
 #include "common/utility2.h"            // GetAlignUp
+#include "reipan/io/reipan_undub.h"     // PC: the Japanese files of the undub
 #include "system/eeiop/ee_iop_q.h"      // QueryFileSize
 
 static CDDAT_HEADER *p_cd_dat;          /* sbss gp-0xce0 */
@@ -77,6 +78,13 @@ int NativeFileNumber(int file_no)
     if (file_no < 0 || file_no >= GetFileNum())
         return -1;
     return japanese_table ? japanese_index.to_native[file_no] : file_no;
+}
+
+// PC: the Japanese disc's file standing in for file_no while the undub is on
+// (reipan_undub.h), or nullptr. Only for this release's own table.
+const ReiPan_UndubFile *UndubFile(int file_no)
+{
+    return japanese_table ? nullptr : ReiPan_Undub_GetFile(file_no);
 }
 }
 
@@ -146,6 +154,12 @@ bool cddatInit(const char *pc_path, void *fhd, size_t size)
 
     strcpy(title_root_path, pc_path);
     cddatSetHeader(header);
+    // PC: the undub decides now, before anything reads through the table, which
+    // files the Japanese disc stands in for (reipan_undub.h).
+    if (japanese_table)
+        ReiPan_Undub_SetBaseIsJapanese();
+    else
+        ReiPan_Undub_Bind(fhd, size);
     ReiPanFonts::Prepare();
     return true;
 }
@@ -182,6 +196,9 @@ int GetFileNum(void)
 
 int GetFileStartSector(int file_no)
 {
+    if (const ReiPan_UndubFile *undub = UndubFile(file_no))   // PC
+        return p_cd_dat->use_cd_image != 0 ? (int)undub->start_sector : 0;
+
     file_no = NativeFileNumber(file_no);
     if (file_no < 0)
         return -1;
@@ -222,6 +239,10 @@ u_int GetFileSize(int file_no)
     {
         QueryFileSize(file_no, (u_int *)&size);
     }
+    else if (const ReiPan_UndubFile *undub = UndubFile(file_no))  // PC
+    {
+        size = (int)undub->size;
+    }
     else
     {
         size = CdDatTbl<int>(p_cd_dat->size_tbl)[native];
@@ -255,6 +276,8 @@ u_int GetFileCmpSize(int file_no)
         QueryFileSize(file_no, &size);
         return GetAlignUp(size, 4);
     }
+    if (const ReiPan_UndubFile *undub = UndubFile(file_no))     // PC
+        return undub->stored;
     return CdDatTbl<u_int>(p_cd_dat->cmp_tbl)[native] >> 1;
 }
 
@@ -264,6 +287,9 @@ u_int GetFileCmpSize(int file_no)
 
 int cddatIsCmpFile(int file_no)
 {
+    if (const ReiPan_UndubFile *undub = UndubFile(file_no))     // PC
+        return p_cd_dat->cmp_tbl != 0 ? (int)undub->compressed : 0;
+
     file_no = NativeFileNumber(file_no);
     if (file_no >= 0 && p_cd_dat->cmp_tbl != 0)
     {

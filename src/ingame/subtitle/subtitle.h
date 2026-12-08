@@ -93,6 +93,7 @@ extern SUBTITLE_CTRL SubTitleCtrl;      // sbss 0x3fd040
 extern void *subtitle_data;             // sdata 0x372604: the loaded subtitle file
 
 void SubTitleDataLoadReq(void);                                 // FF3 0x002590e0: boot, file 0xf11
+void SubTitleDataLoaded(void);                                  // PC: the load landed (the undub's retime)
 void SubTitleDataFree(void);                                    // FF3 0x00259148: no callers
 void SubTitleCtrlStructInit(void);                              // FF3 0x00259190
 // One frame. subtitle_on: the option (off, only always-shown messages draw);

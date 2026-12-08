@@ -186,6 +186,10 @@ ReiPan_Config reipan_config = {
     },
     /* Up on a first run, so the settings are there to be found. */
     /* .overlay_menu_bar = */ 1,
+    /* .undub = */ {
+        /* .enabled           = */ 0,
+        /* .disc              = */ "",
+    },
 };
 
 namespace
@@ -1400,6 +1404,9 @@ static void ConfigLoadOnce(void)
     ReadInt("profiler", "summary", &reipan_config.profiler_summary);
     ReadInt("profiler", "fps_only", &reipan_config.profiler_fps_only);
     ReadInt("overlay", "menu_bar", &reipan_config.overlay_menu_bar);
+    ReadInt("undub", "enabled", &reipan_config.undub.enabled);
+    ReadString("undub", "disc", reipan_config.undub.disc,
+               sizeof(reipan_config.undub.disc));
 
     ReiPan_ConfigCamera *cam = &reipan_config.camera;
     ReadInt("over_shoulder_camera", "enabled", &cam->over_shoulder);
@@ -1635,6 +1642,24 @@ std::string BuildRumbleSection()
     return text;
 }
 
+/* [undub]. */
+std::string BuildUndubSection()
+{
+    const ReiPan_ConfigUndub *u = &reipan_config.undub;
+    return std::string(
+               "\n[undub]\n"
+               "; 1 plays the voices, sound banks and movies of the Japanese\n"
+               ";   release from the disc below, with this release's text and\n"
+               ";   captions. Read at startup.\n"
+               "enabled = ") +
+           std::to_string(u->enabled != 0 ? 1 : 0) +
+           "\n"
+           "; The Japanese disc, Zero: Shisei no Koe (SLPS-25544): an image of it\n"
+           ";   (.iso), or IMG_BD.BIN copied from it with ZERO3.FHD beside it.\n"
+           "disc = " +
+           u->disc + "\n";
+}
+
 } // namespace
 
 int ReiPan_ConfigSave(void)
@@ -1686,7 +1711,7 @@ int ReiPan_ConfigSave(void)
         "\n[overlay]\n"
         "; The menu bar F1 shows and hides, as it was left.\n"
         "menu_bar = " + std::to_string(reipan_config.overlay_menu_bar != 0 ? 1 : 0) +
-        "\n";
+        "\n" + BuildUndubSection();
     const std::string title_section = TitleText();
 
     auto format = [r, &input_section, &camera_section,

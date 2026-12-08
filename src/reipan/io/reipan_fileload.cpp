@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "../reipan_memory.h"        // ReiPan_TryGetHostPointer
+#include "reipan_undub.h"            // the Japanese disc's sectors
 #include "libcdvd.h"                 // sceCdSearchFile / sceCdReadFile / sceCdlFILE
 #include "../../system/encodes/cmp.h" // CMP_HEADER / CMP_Init / CMP_Decode
 
@@ -69,6 +70,13 @@ static int ReadArchive(int start_sector, void *target, unsigned int request_size
     if (target == (void *)0)
     {
         return 0;
+    }
+
+    /* A file the undub plays from the Japanese disc (reipan_undub.h). */
+    const int undub = ReiPan_Undub_Read((uint32_t)start_sector, target, request_size);
+    if (undub >= 0)
+    {
+        return undub;
     }
 
     return sceCdReadFile("\\IMG_BD.BIN;1", (u_int)start_sector * 0x800u, target, request_size);
@@ -210,7 +218,13 @@ extern "C" int ReiPan_FileLoadReadData(const ReiPan_FileLoadReq *req, void *targ
     const unsigned int request_size = req->request_size < 0 ? 0u : (unsigned int)req->request_size;
     int loaded = 0, read_size = 0;
     loaded = 0;
-    if (target != (void *)0 && req->is_cmp != 0)
+
+    /* A file the undub plays from the Japanese disc has the Japanese sizes, so
+     * an extracted copy of this release's by the same name is not it: only the
+     * archive span will do. */
+    const int japanese = ReiPan_Undub_IsJapaneseSector((uint32_t)req->start_sector);
+
+    if (target != (void *)0 && req->is_cmp != 0 && !japanese)
     {
         if (req->raw_size != 0)
         {
@@ -223,7 +237,7 @@ extern "C" int ReiPan_FileLoadReadData(const ReiPan_FileLoadReq *req, void *targ
         }
     }
 
-    if (loaded == 0 && target != (void *)0)
+    if (loaded == 0 && target != (void *)0 && !japanese)
     {
         if (req->is_cmp != 0)
         {

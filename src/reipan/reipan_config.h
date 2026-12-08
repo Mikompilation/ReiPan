@@ -246,6 +246,17 @@ typedef struct ReiPan_ConfigRumble
     int   camera;            /* the Camera Obscura's cues too               */
 } ReiPan_ConfigRumble;
 
+/*
+ * The undub (io/reipan_undub.h), section [undub]: the Japanese voices, sound
+ * banks and movies, from the player's own Japanese disc.  Read once, at
+ * startup.
+ */
+typedef struct ReiPan_ConfigUndub
+{
+    int  enabled;
+    char disc[1024];         /* a disc image, or IMG_BD.BIN / its folder    */
+} ReiPan_ConfigUndub;
+
 typedef struct ReiPan_Config
 {
     /* Order matters: reipan_config.cpp's defaults are a positional
@@ -260,6 +271,7 @@ typedef struct ReiPan_Config
     ReiPan_ConfigGyro     gyro;
     ReiPan_ConfigRumble   rumble;
     int overlay_menu_bar;    /* the overlay's bar is up (F1), [overlay]     */
+    ReiPan_ConfigUndub    undub;
 } ReiPan_Config;
 
 extern ReiPan_Config reipan_config;
