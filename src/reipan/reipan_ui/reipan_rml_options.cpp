@@ -490,6 +490,32 @@ std::string HdrHelp()
     return text;
 }
 
+/* The one frame-rate choice the menu offers.  Unlocked asks for as many
+ * frames between the game's own as fit -- the present loop clamps the
+ * request to the tick's spare fields, so 60 a second at the game's normal
+ * 30 -- with the camera and the world blended into them; Original presents
+ * each tick once, as the PS2 did.  The separate knobs stay in the menu bar's
+ * Frame smoothing menu. */
+bool FramerateUnlocked()
+{
+    return ReiPan_RendererGetExtraPresents() != 0 &&
+           ReiPan_RendererGetPresentInterpolation() != 0;
+}
+
+void SetFramerateUnlocked(bool unlocked)
+{
+    if (unlocked)
+    {
+        ReiPan_RendererSetExtraPresents(3);
+        ReiPan_RendererSetPresentInterpolation(1);
+        ReiPan_RendererSetGeometryInterpolation(1);
+    }
+    else
+    {
+        ReiPan_RendererSetExtraPresents(0);
+    }
+}
+
 Page DisplayPage()
 {
     Page page{"display", "Display", {}};
@@ -501,6 +527,13 @@ Page DisplayPage()
         {"Windowed", "Borderless fullscreen"},
         [] { return ReiPan_RendererGetWindowMode(); },
         [](int mode) { ReiPan_RendererSetWindowMode(mode); }));
+    rows.push_back(Choice(
+        "Framerate",
+        Fixed("Original keeps the PS2's frame rate. Unlocked draws frames "
+              "between the game's own, up to 60 a second; the game itself "
+              "still runs at its own speed."),
+        {"Original", "Unlocked"}, [] { return FramerateUnlocked() ? 1 : 0; },
+        [](int unlocked) { SetFramerateUnlocked(unlocked != 0); }));
     rows.push_back(Choice(
         "Aspect ratio",
         Fixed("Auto fills the window and shows more of the world at the "
@@ -656,11 +689,6 @@ int Log2(int value)
         bits++;
     }
     return bits;
-}
-
-bool Smoothing()
-{
-    return ReiPan_RendererGetExtraPresents() != 0;
 }
 
 void GetFinder(int *enable, float values[4])
@@ -824,41 +852,12 @@ Page GraphicsPage()
         rows.push_back(std::move(msaa));
     }
     rows.push_back(Choice(
-        "Texture filtering",
+        "Anisotropic filtering (AF)",
         Fixed("Anisotropic filtering keeps floors sharp at grazing angles. "
               "Close to free."),
         {"Off", "2x", "4x", "8x", "16x"},
         [] { return std::clamp(Log2(ReiPan_RendererGetAnisotropy()), 0, 4); },
         [](int index) { ReiPan_RendererSetAnisotropy(1 << index); }));
-
-    rows.push_back(Heading("Motion"));
-    {
-        Row extra = Choice(
-            "Extra frames",
-            Fixed("Frames shown between the game's own, the camera moved to "
-                  "each one's moment. The game still runs at its own pace."),
-            {"Off", "1 extra", "2 extra", "3 extra"},
-            [] { return ReiPan_RendererGetExtraPresents(); },
-            [](int extra) { ReiPan_RendererSetExtraPresents(extra); });
-        extra.count_of = [] {
-            return std::clamp(ReiPan_RendererGetMaxExtraPresents() + 1, 1, 4);
-        };
-        rows.push_back(std::move(extra));
-    }
-    rows.push_back(When(
-        Toggle("Interpolate camera",
-               Fixed("Move the camera between the game's frames. Off repeats "
-                     "the same picture."),
-               [] { return ReiPan_RendererGetPresentInterpolation() != 0; },
-               [](bool on) { ReiPan_RendererSetPresentInterpolation(on ? 1 : 0); }),
-        Smoothing));
-    rows.push_back(When(
-        Toggle("Interpolate motion",
-               Fixed("Move characters and objects between the game's frames "
-                     "too, not only the camera."),
-               [] { return ReiPan_RendererGetGeometryInterpolation() != 0; },
-               [](bool on) { ReiPan_RendererSetGeometryInterpolation(on ? 1 : 0); }),
-        [] { return Smoothing() && ReiPan_RendererGetPresentInterpolation() != 0; }));
 
     rows.push_back(Heading("Lighting and effects"));
     rows.push_back(Choice(
@@ -879,20 +878,6 @@ Page GraphicsPage()
         {"Off", "PS2", "Native resolution"},
         [] { return ReiPan_RendererGetFilmGrain(); },
         [](int mode) { ReiPan_RendererSetFilmGrain(mode); }));
-    rows.push_back(Slider(
-        "Cut-out sharpening",
-        Fixed("Restores the crisp alpha edge on foliage, fences and hair "
-              "when the picture is drawn above the PS2's size."),
-        0.0f, 1.0f, 0.05f, [] { return ReiPan_RendererGetAlphaSharpen(); },
-        [](float value) { ReiPan_RendererSetAlphaSharpen(value); },
-        Format("%.2f")));
-    rows.push_back(Slider(
-        "Cut-out threshold",
-        Fixed("Discards any texel fainter than this. A blunter tool; 0 is "
-              "off."),
-        0.0f, 1.0f, 0.05f, [] { return ReiPan_RendererGetAlphaCutoff(); },
-        [](float value) { ReiPan_RendererSetAlphaCutoff(value); },
-        Format("%.2f")));
 
     rows.push_back(Heading("Viewfinder surround"));
     rows.push_back(Toggle(
@@ -2424,11 +2409,16 @@ std::string RowRml(const Row &row, int page, int index)
         rml += "<span class=\"arrow left\">" + std::string(kArrowLeft) + "</span>";
         if (row.kind == RowKind::Slider)
         {
-            rml += "<span class=\"track\" id=\"" + id +
+            /* The value where a choice's goes, the gauge under it. */
+            rml += "<span class=\"slide\"><span class=\"value\" id=\"" + id +
+                   "-value\"></span><span class=\"track\" id=\"" + id +
                    "-track\"><span class=\"fill\" id=\"" + id +
-                   "-fill\"></span></span>";
+                   "-fill\"><span class=\"knob\"></span></span></span></span>";
         }
-        rml += "<span class=\"value\" id=\"" + id + "-value\"></span>";
+        else
+        {
+            rml += "<span class=\"value\" id=\"" + id + "-value\"></span>";
+        }
         rml += "<span class=\"arrow right\">" + std::string(kArrowRight) + "</span>";
     }
     rml += "</span></div>";
@@ -2988,7 +2978,7 @@ void HandlePointer(Rml::Event &event)
     if (event == Rml::EventId::Mousedown)
     {
         if (row != nullptr && row->kind == RowKind::Slider && row->IsEnabled() &&
-            HasAncestorClass(target, "track", nullptr))
+            HasAncestorClass(target, "slide", nullptr))
         {
             g_opt.dragging = ref;
             DragTo(*row, mouse_x);

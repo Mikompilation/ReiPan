@@ -189,13 +189,6 @@
     width: 168dp;
 }
 
-.slider .value
-{
-    width: 58dp;
-    text-align: right;
-    padding-right: 4dp;
-}
-
 /* A button: a steel well, the game's option slots, in an ink frame. */
 .action-value
 {
@@ -245,17 +238,34 @@
     color: #f6f2e2;
 }
 
-/* A slider: a steel well with the fill inside it, cream on the cursor's
- * row. */
-.track
+/* A slider takes a choice's place between the arrows: its value centred in
+ * the same column, and under it an ink hairline with the fill and a knob,
+ * cream on the cursor's row.  The whole slot is the hit area for a drag;
+ * the hairline is what the pointer's position is measured along (DragTo). */
+.slide
 {
     display: inline-block;
     position: relative;
-    width: 120dp;
-    height: 5dp;
-    margin: 0 4dp;
-    background-color: #0b1116;
-    border: 1dp #3d5058;
+    width: 168dp;
+    height: 19dp;
+}
+
+.slide .value
+{
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
+.track
+{
+    display: block;
+    position: absolute;
+    left: 6dp;
+    right: 6dp;
+    bottom: 2.5dp;
+    height: 1dp;
+    background-color: #3d5058cc;
 }
 
 .fill
@@ -263,10 +273,26 @@
     display: block;
     position: absolute;
     left: 0;
-    top: 0;
-    bottom: 0;
+    top: -0.5dp;
+    height: 2dp;
     width: 0%;
     background-color: #5f7378;
+}
+
+.knob
+{
+    display: block;
+    position: absolute;
+    right: -1.5dp;
+    top: -1dp;
+    width: 3dp;
+    height: 4dp;
+    background-color: #8e989c;
+}
+
+.row.selected .track
+{
+    background-color: #8e989c99;
 }
 
 .row.selected .fill
@@ -274,9 +300,20 @@
     background-color: #d8ccb0;
 }
 
-.row.disabled .fill
+.row.selected .knob
+{
+    background-color: #f6f2e2;
+}
+
+.row.disabled .track
 {
     background-color: #1c272d;
+}
+
+.row.disabled .fill,
+.row.disabled .knob
+{
+    background-color: #2a3d48;
 }
 
 /* ---- bindings ---------------------------------------------------------- */
