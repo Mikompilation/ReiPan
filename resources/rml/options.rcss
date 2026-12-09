@@ -279,6 +279,96 @@
     background-color: #1c272d;
 }
 
+/* ---- bindings ---------------------------------------------------------- */
+
+/* A section's heading with its cells' names over them. */
+.heading.columns
+{
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+}
+
+.column-titles
+{
+    display: flex;
+    padding-right: 10dp;
+}
+
+.column
+{
+    display: inline-block;
+    width: 124dp;
+    margin-left: 6dp;
+    text-align: center;
+    font-size: 10.5dp;
+    color: #6f7d70;
+}
+
+.binding .row-value
+{
+    width: 260dp;
+}
+
+/* A cell: one of the game's option slots, a steel well in an ink frame; the
+ * one the cursor is on lit as a button is. */
+.cell
+{
+    display: inline-block;
+    width: 122dp;
+    height: 15dp;
+    margin-left: 6dp;
+    line-height: 15dp;
+    border: 1dp #2a3d48;
+    background-color: #0b1116;
+    text-align: center;
+    font-size: 11.5dp;
+    white-space: nowrap;
+    overflow: hidden;
+    color: #a9b2a0;
+}
+
+.cell:hover
+{
+    border-color: #5f7378;
+}
+
+.row.selected .cell
+{
+    border-color: #3d5058;
+    color: #c9cfc0;
+}
+
+.row.selected .cell.current
+{
+    border-color: #d8ccb0;
+    background-color: #2f4650;
+    color: #f6f2e2;
+}
+
+.cell.unbound,
+.row.selected .cell.unbound
+{
+    color: #4e5a58;
+}
+
+/* A source another control answers to as well: the notes' amber. */
+.cell.shared,
+.row.selected .cell.shared
+{
+    color: #e0a868;
+}
+
+/* Waiting for the key or the button: the pause's teal. */
+.cell.waiting,
+.row.selected .cell.waiting
+{
+    border-color: #9ee0da;
+    background-color: #173a3a;
+    color: #f6f2e2;
+    font-style: italic;
+}
+
 /* ---- help and prompts ------------------------------------------------- */
 
 #rule-bottom

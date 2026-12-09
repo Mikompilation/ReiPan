@@ -24,7 +24,11 @@ document and handles its events:
   (`OPTION_DAT`) and the port's (`reipan.ini`) in sections, in place of
   phase 7's screens, from the pause and from the title menu. From the pause,
   `pause.c` runs the backdrop the game's option screens have there under it:
-  the menu background with its snow and fog.
+  the menu background with its snow and fog.  Its Bindings section rebinds
+  `reipan_input`'s buttons and stick directions as the overlay's Settings >
+  Controls window does, a keyboard and a controller cell per row; a cell
+  waiting for its key or button takes the raw SDL events
+  (`ReiPanRmlOptions::TakeEvent`) before the backend turns them into keys.
 - `reipan_rml_gamefiles.cpp` -- the screen for a boot that finds no game: the
   player chooses a disc image or IMG_BD.BIN, the choice is checked and saved
   in `[paths] data_folder`, and only then does the game start. It runs before

@@ -6,9 +6,11 @@
  * settings on one page, in place of phase 7's screens (outgame/option*.c).
  *
  * Sections run across the top -- Game, Display, Graphics, Audio, Controls,
- * Camera and Special -- and each is a column of rows: a choice (left / right
- * steps it), a slider (left / right moves it, the mouse can drag it) or an
- * action, with a note now and then saying what a setting is doing.  Up / down move
+ * Bindings, Camera and Special -- and each is a column of rows: a choice
+ * (left / right steps it), a slider (left / right moves it, the mouse can drag
+ * it), an action or a binding (left / right pick its keyboard or controller
+ * cell, Enter waits for the new key or button, Delete / Square clears it),
+ * with a note now and then saying what a setting is doing.  Up / down move
  * the cursor, L1 / R1 (Q / E, Page Up / Down, Tab) change section, Triangle,
  * Circle or Escape backs out.  The mouse does all of it too: hover moves the
  * cursor, the arrows and the slider take clicks, the sections and the prompts
@@ -42,6 +44,8 @@ int  ReiPan_RmlOptionsIsOpen(void);
 #ifdef __cplusplus
 }
 
+#include <SDL3/SDL_events.h>
+
 namespace Rml
 {
 class Context;
@@ -54,6 +58,10 @@ namespace ReiPanRmlOptions
 bool Init(Rml::Context *context);
 void Shutdown();
 void Frame();
+/* Every event, while the UI has the controls and before the backend makes
+ * keys of it: true when a binding being chosen took it -- the key, button or
+ * stick it was waiting for, or the press that chose it, until let go. */
+bool TakeEvent(const SDL_Event &event);
 }
 #endif
 
