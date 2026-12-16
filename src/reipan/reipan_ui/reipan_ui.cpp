@@ -1810,7 +1810,7 @@ void DrawDataFolderWindow()
         ImGui::TextWrapped("%s", ReiPan_PathDataDir());
         ImGui::TextDisabled("(%s)", ReiPan_PathDataDirSource());
 
-        const char *env = std::getenv("REIPAN_DATA_DIR");
+        const char *env = SDL_getenv("REIPAN_DATA_DIR");
         if (env != nullptr && env[0] != '\0')
         {
             ImGui::TextColored(ImVec4(0.94f, 0.58f, 0.36f, 1.0f),

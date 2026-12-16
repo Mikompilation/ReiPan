@@ -14380,7 +14380,7 @@ void ReiPan_RendererBeginFrame(void)
  */
 static void WriteSmokeShotIfDue(void)
 {
-    static const char *const dir = std::getenv("REIPAN_SHOT_DIR");
+    static const char *const dir = SDL_getenv("REIPAN_SHOT_DIR");
     static const unsigned every = [] {
         const char *env = std::getenv("REIPAN_SHOT_EVERY");
         const int n = (env != nullptr) ? std::atoi(env) : 0;

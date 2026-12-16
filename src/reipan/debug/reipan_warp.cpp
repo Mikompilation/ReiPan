@@ -72,14 +72,17 @@
 #include "main/gphase.h"                        // GetGPhaseCtrl, GPHASE_NODE, GPHASE_STATE_*
 #include "outgame/option.h"                     // OptionApplySound
 #include "outgame/title_menu.h"                 // TitleMenuDecide, TitleMenuFlagSet
+#include "reipan/io/reipan_file.h"              // ReiPan_FileOpen / Read / Write
 #include "reipan/io/reipan_log.h"               // ReiPan_LogPrintf
 #include "reipan/io/reipan_paths.h"             // ReiPan_PathResolveUser / PrepareUser
+#include "reipan/save/reipan_save_paths.h"      // PathUtf8
 #include "system/eeiop/cd_file_dat.h"           // MENU_START_BD_BD
 #include "system/mc/dat/save_data.h"            // save_game_data
 #include "system/mc/prg/mc_check_broken.h"      // MemoryCardCheckFileBroken
 #include "system/mc/prg/mc_cmn.h"               // Calc / SetMemoryCardDataCheckSum
 #include "system/os/eecdvd.h"                   // IsLoadEndAll
 
+#include <SDL3/SDL_stdinc.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -411,23 +414,21 @@ std::filesystem::path UserPath(const std::string &relative, bool prepare)
     int  ok = prepare ? ReiPan_PathPrepareUser(relative.c_str(), out, sizeof(out))
                       : ReiPan_PathResolveUser(relative.c_str(), out, sizeof(out));
 
-    return ok ? std::filesystem::path(out) : std::filesystem::path();
+    return ok ? std::filesystem::u8path(out) : std::filesystem::path();
 }
 
-bool ReadFile(const std::filesystem::path &path, std::vector<unsigned char> &out)
+bool ReadFile(const std::string &path, std::vector<unsigned char> &out)
 {
-    std::FILE *fp = std::fopen(path.string().c_str(), "rb");
+    ReiPan_File *fp = ReiPan_FileOpen(path.c_str(), "rb");
 
     if (fp == nullptr)
     {
         return false;
     }
-    std::fseek(fp, 0, SEEK_END);
-    long size = std::ftell(fp);
-    std::fseek(fp, 0, SEEK_SET);
+    const int64_t size = ReiPan_FileStreamSize(fp);
     out.resize(size > 0 ? (size_t)size : 0);
-    bool ok = size > 0 && std::fread(out.data(), 1, out.size(), fp) == out.size();
-    std::fclose(fp);
+    bool ok = size > 0 && ReiPan_FileRead(fp, out.data(), out.size()) == out.size();
+    ReiPan_FileCloseHandle(fp);
     return ok;
 }
 
@@ -452,21 +453,21 @@ void RefreshList()
         {
             continue;
         }
-        SnapEntry  e;
-        std::FILE *fp = std::fopen(it.path().string().c_str(), "rb");
+        SnapEntry    e;
+        ReiPan_File *fp = ReiPan_FileOpen(ReiPanSave::PathUtf8(it.path()).c_str(), "rb");
 
         if (fp == nullptr)
         {
             continue;
         }
-        bool got = std::fread(&e.head, sizeof(e.head), 1, fp) == 1;
-        std::fclose(fp);
+        bool got = ReiPan_FileRead(fp, &e.head, sizeof(e.head)) == sizeof(e.head);
+        ReiPan_FileCloseHandle(fp);
         if (!got || std::memcmp(e.head.magic, kSnapMagic, sizeof(kSnapMagic)) != 0)
         {
             continue;
         }
-        e.path  = it.path().string();
-        e.label = it.path().stem().string();
+        e.path  = ReiPanSave::PathUtf8(it.path());
+        e.label = ReiPanSave::PathUtf8(it.path().stem());
         // The layout can only be compared in play (blocks get their
         // addresses in IngameInit); a mismatch is refused when it loads.
         e.ok = e.head.head_size == sizeof(SnapHead)
@@ -557,18 +558,23 @@ void SaveSnapshot()
     std::snprintf(name, sizeof(name), "%s/%s_area%02d_ch%02d.rps", kSnapDir, stamp, head.area, head.chapter);
 
     std::filesystem::path path = UserPath(name, true);
-    std::FILE            *fp   = path.empty() ? nullptr : std::fopen(path.string().c_str(), "wb");
+    ReiPan_File          *fp   =
+        path.empty() ? nullptr : ReiPan_FileOpen(ReiPanSave::PathUtf8(path).c_str(), "wb");
     if (fp == nullptr)
     {
         SetStatus(std::string("Could not write ") + name + ".");
         return;
     }
-    bool ok = std::fwrite(&head, sizeof(head), 1, fp) == 1
-           && std::fwrite(data.data(), 1, data.size(), fp) == data.size()
-           && std::fwrite(&extra, sizeof(extra), 1, fp) == 1;
-    std::fclose(fp);
+    bool ok = ReiPan_FileWrite(fp, &head, sizeof(head)) == sizeof(head)
+           && ReiPan_FileWrite(fp, data.data(), data.size()) == data.size()
+           && ReiPan_FileWrite(fp, &extra, sizeof(extra)) == sizeof(extra);
+    if (ReiPan_FileCloseHandle(fp) != 0)
+    {
+        ok = false;
+    }
     g_list_dirty = true;
-    SetStatus(ok ? "Saved " + path.filename().string() + "." : "Write failed: " + path.string());
+    SetStatus(ok ? "Saved " + ReiPanSave::PathUtf8(path.filename()) + "."
+                 : "Write failed: " + ReiPanSave::PathUtf8(path));
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1250,7 +1256,7 @@ WarpParams ChapterParams(int chapter);
 void ReadEnvironment()
 {
     const char *warp = std::getenv("REIPAN_WARP");
-    const char *snap = std::getenv("REIPAN_SNAPSHOT");
+    const char *snap = SDL_getenv("REIPAN_SNAPSHOT");     // a path, so UTF-8
 
     if (warp != nullptr && *warp != '\0')
     {
@@ -1315,12 +1321,12 @@ void ReadEnvironment()
         std::string name = snap;
 
 
-        if (!std::filesystem::exists(name))
+        if (!std::filesystem::exists(std::filesystem::u8path(name)))
         {
-            name = UserPath(std::string(kSnapDir) + "/" + name, false).string();
+            name = ReiPanSave::PathUtf8(UserPath(std::string(kSnapDir) + "/" + name, false));
         }
         e.path  = name;
-        e.label = std::filesystem::path(name).filename().string();
+        e.label = ReiPanSave::PathUtf8(std::filesystem::u8path(name).filename());
         RequestLoad(e);
     }
 }
@@ -1650,7 +1656,7 @@ void DrawSnapshots()
                 if (armed)
                 {
                     std::error_code ec;
-                    std::filesystem::remove(e.path, ec);
+                    std::filesystem::remove(std::filesystem::u8path(e.path), ec);
                     g_delete_armed.clear();
                     g_list_dirty = true;
                 }

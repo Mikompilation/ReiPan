@@ -6,6 +6,7 @@
 #include "ingame/menu/menu_mouse.h"
 
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_video.h>
 
@@ -937,26 +938,26 @@ int ReiPan_MenuMouseDrawnItem(int n, int *handle, int *id, const char **name,
 
 void ReiPan_MenuMouseDumpFrame(const char *path)
 {
-    FILE *file = fopen(path, "w");
+    SDL_IOStream *file = SDL_IOFromFile(path, "w");
     if (file == nullptr)
     {
         return;
     }
-    fprintf(file, "read %d claimed %d flags 0x%x pointer %.1f %.1f inside %d\n",
+    SDL_IOprintf(file, "read %d claimed %d flags 0x%x pointer %.1f %.1f inside %d\n",
             g_mm.script_reads, ReiPan_MenuMouseClaimed(), g_mm.claim_flags,
             g_mm.frame.x, g_mm.frame.y, g_mm.frame.inside);
     for (int i = 0; i < g_mm.tested_count; i++)
     {
         const ReiPan_MenuBox &box = g_mm.tested[i];
-        fprintf(file, "target %.1f %.1f %.1f %.1f\n", box.x, box.y, box.w, box.h);
+        SDL_IOprintf(file, "target %.1f %.1f %.1f %.1f\n", box.x, box.y, box.w, box.h);
     }
     for (int i = 0; g_mm.drawn != nullptr && i < g_mm.drawn->count; i++)
     {
         const DrawnItem &item = g_mm.drawn->item[i];
-        fprintf(file, "item %d 0x%x a=%d %.0f %.0f %.0f %.0f \"%s\"\n", item.handle,
+        SDL_IOprintf(file, "item %d 0x%x a=%d %.0f %.0f %.0f %.0f \"%s\"\n", item.handle,
                 item.id, item.alpha, item.box.x, item.box.y, item.box.w, item.box.h,
                 item.name);
     }
-    fclose(file);
+    SDL_CloseIO(file);
 }
 }

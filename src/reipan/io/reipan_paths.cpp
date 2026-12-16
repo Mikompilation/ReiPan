@@ -77,11 +77,9 @@ bool FileExists(const std::string &path)
 bool DirExists(const std::string &path)
 {
     std::error_code ec;
-    return std::filesystem::is_directory(path, ec);
+    return std::filesystem::is_directory(std::filesystem::u8path(path), ec);
 }
 
-/* Through SDL, because this is asked of paths the player chose, and it reads
- * them as UTF-8 where a narrow std::filesystem path would not. */
 bool IsFile(const std::string &path)
 {
     SDL_PathInfo info;
@@ -272,8 +270,8 @@ void MigrateLegacyUserData(const std::string &user_dir)
         return;
     }
 
-    const std::filesystem::path legacy(base);
-    const std::filesystem::path target(user_dir);
+    const std::filesystem::path legacy = std::filesystem::u8path(base);
+    const std::filesystem::path target = std::filesystem::u8path(user_dir);
     std::error_code ec;
 
     if (std::filesystem::equivalent(legacy, target, ec))
@@ -336,8 +334,9 @@ std::string ComputeUserDir()
 {
     std::string dir;
 
-    /* A scripted run keeps its saves and settings apart from the player's. */
-    const char *override_dir = std::getenv("REIPAN_USER_DIR");
+    /* A scripted run keeps its saves and settings apart from the player's.
+     * Through SDL, which returns it as UTF-8 like every other path here. */
+    const char *override_dir = SDL_getenv("REIPAN_USER_DIR");
     const bool  overridden = override_dir != nullptr && override_dir[0] != '\0';
     char *pref = overridden ? nullptr : SDL_GetPrefPath("Mikompilation", "ReiPan");
     if (overridden)
@@ -364,7 +363,7 @@ std::string ComputeUserDir()
     }
 
     std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
+    std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
 
     MigrateLegacyUserData(dir);
 
@@ -630,7 +629,7 @@ std::string ComputeDataDir()
      * Deliberately NOT written back for the same reason: an override is a
      * one-off by intent, and persisting it would silently make it permanent.
      */
-    const char *env = std::getenv("REIPAN_DATA_DIR");
+    const char *env = SDL_getenv("REIPAN_DATA_DIR");
     if (env != nullptr && env[0] != '\0')
     {
         dir = WithTrailingSlash(env);
@@ -854,7 +853,7 @@ int ReiPan_PathHasGameFiles(void)
 {
     ReiPan_ConfigLoad();
 
-    const char *env = std::getenv("REIPAN_DATA_DIR");
+    const char *env = SDL_getenv("REIPAN_DATA_DIR");
     if (env != nullptr && env[0] != '\0')
     {
         return 1;
@@ -1059,7 +1058,7 @@ int ReiPan_PathPrepareUser(const char *relative, char *out, size_t out_size)
         const std::string parent = full.substr(0, slash);
         std::error_code   ec;
 
-        std::filesystem::create_directories(parent, ec);
+        std::filesystem::create_directories(std::filesystem::u8path(parent), ec);
         if (ec)
         {
             SDL_Log("ReiPan paths: could not create %s: %s", parent.c_str(),
