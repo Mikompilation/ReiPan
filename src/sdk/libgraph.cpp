@@ -143,11 +143,11 @@ static void VblankThreadMain(void *data)
 
         WaitForVblank(&s_vblank_thread_limiter);
 
-        /* The host's own copy of the field edge.  The game's semaphore is
-         * posted by the callback below; this one is never drained by vfunc(),
-         * so the renderer can pace against it without spending the game's
-         * fields.  See reipan_pacing.h. */
-        ReiPan_PacingSignalField();
+        /* The host's own field clock, which paces the game while frame
+         * smoothing is on.  The game's semaphore is posted by the callback
+         * below.  See reipan_pacing.h. */
+        ReiPan_PacingSignalField(
+            s_vblank_period_ns.load(std::memory_order_relaxed));
 
         ReiPan_MutexLock(s_vblank_mutex);
         callback = s_vblank_callback;

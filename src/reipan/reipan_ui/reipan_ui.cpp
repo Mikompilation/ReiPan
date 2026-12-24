@@ -247,8 +247,8 @@ void DrawFrameSmoothingMenu()
         "3 extra  -  4 presents per frame",
     };
 
-    /* Beyond the budget the tick grows instead of the frame rate rising, so
-     * those rows are shown disabled rather than silently clamped. */
+    /* More than the display has refreshes in a tick cannot be seen, so those
+     * rows are shown disabled rather than silently clamped. */
     const int budget = ReiPan_RendererGetMaxExtraPresents();
     const int active = ReiPan_RendererGetExtraPresents();
     for (int extra = 0; extra < (int)(sizeof(kLabels) / sizeof(kLabels[0]));
@@ -261,9 +261,9 @@ void DrawFrameSmoothingMenu()
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("At most %d extra: the game waits %d fields a tick",
+    ImGui::TextDisabled("At most %d extra: the display refreshes %d times a",
                         budget, budget + 1);
-    ImGui::TextDisabled("and vfunc() always keeps the last one for itself.");
+    ImGui::TextDisabled("tick.  A tick with no time to spare gets fewer.");
     ImGui::Separator();
     bool interpolate = ReiPan_RendererGetPresentInterpolation() != 0;
     if (ImGui::MenuItem("Interpolate camera", nullptr, &interpolate,

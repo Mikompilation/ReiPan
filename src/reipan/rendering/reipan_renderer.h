@@ -1054,9 +1054,9 @@ int ReiPan_RendererRepeatPresent(void);
  * its own rate -- it has no delta time and cannot be ticked faster -- so these
  * are the same frame put on screen again, each through a camera interpolated
  * from the previous logical frame's toward this one's.  The in-betweens are
- * presented first and the frame's own camera last, one CRTC field apart; the
- * fields come out of the wait vfunc() was going to do anyway, so the tick
- * still takes exactly as long as the game asked for.
+ * presented first and the frame's own camera last, spread over the tick; the
+ * time comes out of the wait the game was going to do anyway, so the tick
+ * still takes as long as the game asked for.
  *
  * With interpolation off the extras are identity copies of the real present
  * instead.  That is the check that the renderer survives a second record pass
@@ -1068,12 +1068,10 @@ int ReiPan_RendererRepeatPresent(void);
 void ReiPan_RendererSetExtraPresents(int extra);
 int ReiPan_RendererGetExtraPresents(void);
 
-/* The most extra presents that actually fit, 0..3.  One less than the fields
- * the game is waiting per tick, because vfunc() always waits for the last one
- * unconditionally -- so 1 while the game paces itself normally, and 0 if the
- * pacing harness has taken it down to a single field.  A larger setting is
- * clamped to this: presenting past the budget lengthens the tick instead of
- * raising the frame rate, which is the simulation slowing down. */
+/* The most extra presents the display can show, 0..3: one less than its
+ * refreshes in a tick, so 1 at 60 Hz, 2 at 90 and 3 from 120 up, and 0 while
+ * the game waits a single field.  A larger setting is clamped to this, and a
+ * tick whose own work leaves no room for them gets fewer. */
 int ReiPan_RendererGetMaxExtraPresents(void);
 void ReiPan_RendererSetPresentInterpolation(int enable);
 int ReiPan_RendererGetPresentInterpolation(void);

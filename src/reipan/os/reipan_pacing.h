@@ -1,6 +1,8 @@
 #ifndef REIPAN_PACING_H
 #define REIPAN_PACING_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,44 +39,56 @@ int ReiPan_GetVBlankWaitOverride(void);
  * otherwise the value the game requested. */
 int ReiPan_ResolveVBlankWait(int game_requested);
 
-/*
- * The CRTC field, as a signal the host can pace against.
- *
- * Separate from the game's V-blank semaphore on purpose.  vfunc() measures the
- * logical frame by *draining* that semaphore and counting how many fields went
- * by, so a field spent here is one it finds already banked and does not wait
- * for again -- which is what lets the renderer put an interpolated in-between
- * frame on screen between two of the game's own without lengthening the tick.
- * Consuming the game's semaphore instead would add a field per frame and slow
- * the simulation down.
- *
- * ReiPan_PacingSignalField() is called from the V-blank thread, once per field.
- * ReiPan_PacingWaitField() blocks until the *next* one -- it drains the backlog
- * first, because fields signalled while the game was busy have already elapsed
- * and returning on one of those would let no time pass at all.  It returns
- * immediately if no field has ever been signalled, so a caller running before
- * the V-blank thread exists degrades to no wait rather than to a hang.
- */
-void ReiPan_PacingSignalField(void);
-void ReiPan_PacingWaitField(void);
+/* The field count vfunc() last resolved, or 0 before the first frame. */
+int ReiPan_PacingLastVBlankWait(void);
 
 /*
- * The field count vfunc() last resolved, or 0 before the first frame.
+ * The elastic tick: how the game is paced while frame smoothing is on.
  *
- * How many fields the host may spend on its own follows directly from it, and
- * it is one *less*: after draining, vfunc() performs an unconditional
- * WaitSema() no matter how many fields are already banked --
+ * vfunc()'s own wait is all or nothing.  It ends with an unconditional
+ * WaitSema(), so a tick that needs a hair over its two fields is held for a
+ * third.  With one present a tick there are 33 ms before that bites; with an
+ * in-between shown halfway, the rest of the tick has to fit in the one field
+ * left after it, and a scene that costs 17 ms falls straight to two presents
+ * every three fields -- 40 frames a second, and the game at two thirds speed,
+ * on a machine that is idle half the time.
  *
- *     remain = (wait_num - count) - 1;
- *     if (0 < remain) { ...wait remain times... }
- *     WaitSema(vblank_sema);          <-- always
+ * So while smoothing is on the tick waits for an absolute field instead: the
+ * previous tick's plus the count the game asked for.  A tick that finishes
+ * late starts the next one at once and the time is made up there.  Only up to
+ * one field of lateness is carried; past that (a load, a real overload) the
+ * debt is dropped, so the game never runs fast to catch up on a long stall.
  *
- * -- so the last field of every tick is one vfunc() insists on waiting for and
- * cannot be borrowed.  At the game's usual 2 that leaves exactly 1, which is
- * why 60 Hz presentation is the ceiling for a 30 Hz tick.  Spending more does
- * not raise the frame rate; it lengthens the tick and slows the game down.
+ * With smoothing off ReiPan_PacingWaitTick() returns 0 and vfunc() does the
+ * ROM's wait, unchanged.
  */
-int ReiPan_PacingLastVBlankWait(void);
+
+/* Called from the V-blank thread, once per field. */
+void ReiPan_PacingSignalField(uint64_t period_ns);
+
+void ReiPan_PacingSetElastic(int enable);
+
+/* Wait out the tick.  Returns 0, having waited for nothing, when the elastic
+ * tick is off or no field has been signalled yet. */
+int ReiPan_PacingWaitTick(int fields);
+
+/* The tick being played, in performance-counter units: when it is due to end
+ * and how long it is.  Returns 0 when the elastic tick is not running. */
+int ReiPan_PacingGetTick(uint64_t *deadline, uint64_t *length);
+
+/* The game's own share of a tick: from the last present of one to its wait for
+ * the next.  The renderer marks the start. */
+void ReiPan_PacingMarkPresentsDone(void);
+uint64_t ReiPan_PacingGameWorkEstimate(void);
+
+/* One step of that estimate, for the renderer's own costs too.  It leans to the
+ * slow side: up a quarter of the way at a time, down a sixteenth.  Never up by
+ * more than half a millisecond, so a single hitch is not taken for the
+ * workload. */
+uint64_t ReiPan_PacingEstimate(uint64_t estimate, uint64_t sample);
+
+/* Block until the performance counter reaches `counter`. */
+void ReiPan_PacingWaitUntil(uint64_t counter);
 
 #ifdef __cplusplus
 }

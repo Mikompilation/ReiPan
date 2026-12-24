@@ -755,6 +755,18 @@ void WaitVBlank(void)
     // field read as a frame that took that long to compute.
     wait_start = ReiPan_ProfilerNow();
     waits = 1;
+
+    // PC: with frame smoothing on, the tick waits for its own deadline: the
+    // wait below rounds one that ran slightly over up to a whole extra field.
+    if (ReiPan_PacingWaitTick(target))
+    {
+        ReiPan_ProfilerRecordVblankPacing(ReiPan_ProfilerNow() - wait_start,
+                                          count, waits, target);
+        REG_RCNT0_COUNT = 0;
+        REG_RCNT1_COUNT = 0;
+        return;
+    }
+
     if (remain > 0)
     {
         waits += remain;

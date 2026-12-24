@@ -20,6 +20,7 @@
 #include <SDL3/SDL_gpu.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
@@ -1258,6 +1259,22 @@ FrameUploadState g_frame_upload;
  */
 int g_extra_presents;
 bool g_interpolate_presents = true;
+/* The display's refresh rate, read on the window's thread. */
+std::atomic<float> g_display_refresh{60.0f};
+int g_refresh_poll;
+/* What recording one present costs the CPU, without the time spent waiting for
+ * the swapchain, in performance-counter units; and that wait, summed over the
+ * present in progress. */
+uint64_t g_present_cost;
+uint64_t g_acquire_ticks;
+/* Ticks left of asking for one in-between fewer, after the GPU missed one. */
+int g_present_backoff;
+/* PlanPresents()'s state: the presents a tick it has settled on, the ticks in a
+ * row with room for one more, and how often of late there was not even room for
+ * these. */
+int g_present_level = 1;
+int g_present_room_ticks;
+int g_present_strain;
 /*
  * How far the eye travelled between the previous logical frame's camera and
  * this one's, in world units; negative when there was no camera pair to
@@ -13149,10 +13166,12 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
     SDL_GPUTexture *swapchain_texture = nullptr;
     Uint32 swapchain_width = 0;
     Uint32 swapchain_height = 0;
+    const uint64_t acquire_counter = SDL_GetPerformanceCounter();
     const bool acquired = SDL_AcquireGPUSwapchainTexture(
         cmd, g_window, &swapchain_texture, &swapchain_width,
         &swapchain_height);
     ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_ACQUIRE, acquire_start);
+    g_acquire_ticks += SDL_GetPerformanceCounter() - acquire_counter;
     ReiPan_ProfilerRecordSwapchainAcquire(acquired &&
                                           swapchain_texture == nullptr);
 
@@ -13411,6 +13430,134 @@ bool BlendCameraBetween(const float *from_view, const float *from_projection,
     return MatrixIsFinite(view) && MatrixIsFinite(projection);
 }
 
+/* Most presents a tick can carry on this display, the frame's own included.
+ * One while the game waits a single field (movies). */
+int MaxPresentsPerTick(double tick_seconds)
+{
+    if (ReiPan_PacingLastVBlankWait() < 2)
+    {
+        return 1;
+    }
+    /* The nudge is for 59.94 Hz, which is two refreshes a tick and not 1.998. */
+    return SDL_clamp(
+        (int)(tick_seconds * (double)g_display_refresh.load() + 0.05), 1, 4);
+}
+
+void SDLCALL ReadDisplayRefresh(void *)
+{
+    const SDL_DisplayMode *mode =
+        SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_window));
+    const float rate =
+        mode != nullptr && mode->refresh_rate >= 1.0f ? mode->refresh_rate : 60.0f;
+    if (g_display_refresh.exchange(rate) != rate)
+    {
+        SDL_Log("Display refresh: %.2f Hz", (double)rate);
+    }
+}
+
+/* How one tick's presents are laid out: `count` of them, `spacing` counter
+ * units apart, `spacing_t` being that as a share of the tick. */
+struct PresentPlan
+{
+    int count;
+    uint64_t spacing;
+    float spacing_t;
+};
+
+/*
+ * Fit the in-betweens into what is left of the tick.
+ *
+ * Everything runs on one thread, so the presents can only be spread over the
+ * time the game's own work leaves: the last one has to be out early enough for
+ * the next tick to be simulated by its deadline.  Even spacing when there is
+ * room, and fewer in-betweens when there is not.  The game's speed is never
+ * what gives.
+ *
+ * Going back and forth between two rates looks worse than the lower one, so the
+ * count is sticky.  One tick that does not fit shows fewer and no more is made
+ * of it; several close together settle on fewer, and it takes a second of ticks
+ * with clear room to try one more again.
+ */
+PresentPlan PlanPresents(int wanted)
+{
+    const PresentPlan single = {1, 0, 0.0f};
+    uint64_t deadline;
+    uint64_t length;
+    if (wanted <= 1 || !ReiPan_PacingGetTick(&deadline, &length))
+    {
+        return single;
+    }
+
+    const double second = (double)SDL_GetPerformanceFrequency();
+    const double tick = (double)length;
+    const double refresh = second / (double)g_display_refresh.load();
+    const double cost = (double)g_present_cost;
+    const double room =
+        (double)(int64_t)(deadline - SDL_GetPerformanceCounter()) -
+        (double)ReiPan_PacingGameWorkEstimate() - cost - second * 0.001;
+
+    const auto spacing_of = [&](int count) {
+        return std::min(tick / count, room / (count - 1));
+    };
+    /* Two presents are worth having well short of evenly spaced, since the
+     * blend follows the time each is shown; for three or four, one fewer is the
+     * smoother picture as soon as they bunch up. */
+    const auto fits = [&](int count, bool to_enter) {
+        const double least = count == 2 ? tick / (to_enter ? 3.0 : 4.0)
+                                        : tick / count * (to_enter ? 0.98 : 0.9);
+        return count == 1 || spacing_of(count) >= std::max(least, cost);
+    };
+
+    g_present_level = SDL_clamp(g_present_level, 1, wanted);
+    if (g_present_level < wanted && fits(g_present_level + 1, true))
+    {
+        if (++g_present_room_ticks >= 30)
+        {
+            g_present_level++;
+            g_present_room_ticks = 0;
+            g_present_strain = 0;
+        }
+    }
+    else
+    {
+        g_present_room_ticks = 0;
+    }
+
+    int count = g_present_level;
+    while (!fits(count, false))
+    {
+        count--;
+    }
+    if (count < g_present_level)
+    {
+        g_present_strain += 8;
+        if (g_present_strain > 24)
+        {
+            g_present_level = count;
+            g_present_strain = 0;
+        }
+    }
+    else if (g_present_strain > 0)
+    {
+        g_present_strain--;
+    }
+    if (count <= 1)
+    {
+        return single;
+    }
+
+    /* Fewer presents than the display has refreshes in the tick, two on a 90 Hz
+     * panel say: it cannot show them evenly, so put them on whole refreshes. */
+    double spacing = spacing_of(count);
+    const double refreshes = tick / refresh;
+    if (count < (int)(refreshes + 0.05) && spacing >= refresh &&
+        std::fabs(refreshes - std::round(refreshes)) < 0.05)
+    {
+        spacing = std::floor(spacing / refresh + 0.01) * refresh;
+    }
+    return {count, (uint64_t)spacing, (float)(spacing / tick)};
+}
+
 /*
  * Every present of one logical frame.
  *
@@ -13432,12 +13579,10 @@ bool BlendCameraBetween(const float *from_view, const float *from_projection,
  * what moment is being shown.  Either way the present that lands on the tick is
  * exactly tick N, so nothing is ever shown late.
  *
- * Each present but the last is followed by one CRTC field of wait.  Those
- * fields are not spent from the game's budget: vfunc() measures the logical
- * frame by draining its own V-blank semaphore and counting elapsed fields, so
- * it finds them already banked and waits correspondingly less.  The tick still
- * takes exactly the number of fields the game asked for -- 2, unless a movie
- * or the pacing harness says otherwise -- and the simulation does not speed up.
+ * How many there are and how far apart is PlanPresents()'s: as many as the
+ * display has refreshes in the tick, while the game's own work leaves room for
+ * them.  The time comes out of the wait at the end of the tick, which counts to
+ * an absolute deadline (reipan_pacing.h), so the simulation keeps its rate.
  *
  * The last blend is t = 1, which BlendViewMatrix short-circuits to a memcpy, so
  * the frame's own present is bit-identical to the unsmoothed one and nothing
@@ -13447,38 +13592,60 @@ bool BlendCameraBetween(const float *from_view, const float *from_projection,
  */
 bool PresentLogicalFrame()
 {
-    /*
-     * Only the fields vfunc() can be made to skip are available, and that is
-     * one fewer than it waits for: after draining the banked ones it always
-     * performs a final unconditional WaitSema().  At the game's usual two
-     * fields exactly one is spendable -- 60 Hz presentation out of a 30 Hz
-     * tick, which is the ceiling.
-     *
-     * Asking for more is clamped rather than obeyed.  It would not raise the
-     * frame rate: the tick would simply grow by the fields it could not
-     * borrow, which is the simulation slowing down.  Measured, 2 extra
-     * presents took the tick from 33.34 ms to 50.00 ms -- a 20 Hz game at the
-     * same 60 Hz output.
-     */
-    int extra = g_extra_presents;
-    const int budget = ReiPan_PacingLastVBlankWait() - 1;
-    if (extra > budget)
+    int wanted = 1;
+    if (g_extra_presents > 0)
     {
-        extra = budget;
+        /* The window can move to another display, and a handheld changes its
+         * panel's rate on the fly. */
+        if (g_refresh_poll-- <= 0)
+        {
+            g_refresh_poll = 30;
+            SDL_RunOnMainThread(ReadDisplayRefresh, nullptr, false);
+        }
+
+        uint64_t deadline;
+        uint64_t length;
+        if (ReiPan_PacingGetTick(&deadline, &length))
+        {
+            wanted = std::min(
+                g_extra_presents + 1,
+                MaxPresentsPerTick((double)length /
+                                   (double)SDL_GetPerformanceFrequency()));
+        }
+        /* The GPU was still behind on an in-between a moment ago: ask for one
+         * fewer until it has had time to catch up.  Not below one, which a
+         * lone miss is no reason to go without for a second. */
+        if (g_present_backoff > 0)
+        {
+            g_present_backoff--;
+            wanted = wanted > 2 ? wanted - 1 : wanted;
+        }
     }
 
     /* Before any present: the model blend feeds the very first reprojection,
      * and the vertex blend needs this frame's positions recorded before it
-     * starts writing over them.  A frame that will not be smoothed clears the
-     * snapshot rather than paying for one. */
-    CaptureGeometrySnapshot(extra);
+     * starts writing over them.  Taken for a tick that turns out to have no
+     * room for an in-between as well, or the next one would have nothing to
+     * blend from; a tick that wants none clears it rather than paying. */
+    CaptureGeometrySnapshot(wanted - 1);
 
-    if (extra <= 0)
+    const PresentPlan plan = PlanPresents(wanted);
+    if (plan.count <= 1)
     {
-        return PresentFrame(false, -1.0f, true);
+        const uint64_t start = SDL_GetPerformanceCounter();
+        g_acquire_ticks = 0;
+        const bool presented = PresentFrame(false, -1.0f, true);
+        if (g_extra_presents > 0)
+        {
+            const uint64_t end = SDL_GetPerformanceCounter();
+            g_present_cost = ReiPan_PacingEstimate(g_present_cost,
+                                                   end - start - g_acquire_ticks);
+            ReiPan_PacingMarkPresentsDone();
+        }
+        return presented;
     }
 
-    const int total = extra + 1;
+    const int total = plan.count;
 
     /* Held aside before the first reprojection replaces it. */
     float true_view[16];
@@ -13517,9 +13684,22 @@ bool PresentLogicalFrame()
         interpolate && g_interpolate_geometry && g_geo_paired != 0;
 
     bool presented = false;
+    const uint64_t first_start = SDL_GetPerformanceCounter();
     for (int i = 0; i < total; i++)
     {
-        const float t = (float)(i + 1) / (float)total;
+        if (i > 0)
+        {
+            const uint64_t wait_start = ReiPan_ProfilerNow();
+            ReiPan_PacingWaitUntil(first_start + (uint64_t)i * plan.spacing);
+            ReiPan_ProfilerRecordPresentWait(ReiPan_ProfilerNow() - wait_start);
+        }
+
+        const uint64_t present_start = SDL_GetPerformanceCounter();
+        g_acquire_ticks = 0;
+
+        /* Where in the tick this present is seen: the last on the tick itself,
+         * which has to be exactly 1. */
+        const float t = 1.0f - (float)(total - 1 - i) * plan.spacing_t;
         if (interpolate)
         {
             float view[16];
@@ -13537,29 +13717,25 @@ bool PresentLogicalFrame()
          * every present did before geometry smoothing existed. */
         const float geometry_t = blend_geometry ? t : -1.0f;
 
-        if (i == 0)
+        /* The first to reach the screen runs the whole upload stage, and the
+         * rest replay it.  One the swapchain had no room for is skipped, not
+         * the end of the frame: the presents after it are the newer ones. */
+        const bool shown =
+            presented ? RepeatPresentAt(geometry_t, i + 1 == total)
+                      : PresentFrame(false, geometry_t, i + 1 == total);
+        presented = presented || shown;
+        if (shown)
         {
-            /* The one present that runs the whole upload stage.  A swapchain
-             * miss here leaves the buffers unfilled, so there is nothing for
-             * the repeats to replay. */
-            presented = PresentFrame(false, geometry_t, i + 1 == total);
-            if (!presented)
-            {
-                break;
-            }
+            g_present_cost = ReiPan_PacingEstimate(
+                g_present_cost,
+                SDL_GetPerformanceCounter() - present_start - g_acquire_ticks);
         }
-        else if (!RepeatPresentAt(geometry_t, i + 1 == total))
+        else
         {
-            break;
-        }
-
-        if (i + 1 < total)
-        {
-            const uint64_t wait_start = ReiPan_ProfilerNow();
-            ReiPan_PacingWaitField();
-            ReiPan_ProfilerRecordPresentWait(ReiPan_ProfilerNow() - wait_start);
+            g_present_backoff = 30;
         }
     }
+    ReiPan_PacingMarkPresentsDone();
 
     return presented;
 }
@@ -14517,6 +14693,7 @@ void ReiPan_RendererEndFrame(void)
 void ReiPan_RendererSetExtraPresents(int extra)
 {
     g_extra_presents = extra < 0 ? 0 : (extra > 3 ? 3 : extra);
+    ReiPan_PacingSetElastic(g_extra_presents > 0);
 }
 
 int ReiPan_RendererGetExtraPresents(void)
@@ -14567,12 +14744,9 @@ float ReiPan_RendererGetGeometryCoverage(void)
 
 int ReiPan_RendererGetMaxExtraPresents(void)
 {
-    const int budget = ReiPan_PacingLastVBlankWait() - 1;
-    if (budget < 0)
-    {
-        return 0;
-    }
-    return budget > 3 ? 3 : budget;
+    /* In 60 Hz fields; a PAL tick is a little longer, which only ever rounds
+     * this menu figure down. */
+    return MaxPresentsPerTick(ReiPan_PacingLastVBlankWait() / 60.0) - 1;
 }
 
 int ReiPan_RendererRepeatPresent(void)

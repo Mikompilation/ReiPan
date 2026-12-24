@@ -492,8 +492,9 @@ std::string HdrHelp()
 
 /* The one frame-rate choice the menu offers.  Unlocked asks for as many
  * frames between the game's own as fit -- the present loop clamps the
- * request to the tick's spare fields, so 60 a second at the game's normal
- * 30 -- with the camera and the world blended into them; Original presents
+ * request to the display's refreshes in a tick and to the time the tick has
+ * to spare, so 60 a second on a 60 Hz display, 90 on a 90 Hz one and at most
+ * 120 -- with the camera and the world blended into them; Original presents
  * each tick once, as the PS2 did.  The separate knobs stay in the menu bar's
  * Frame smoothing menu. */
 bool FramerateUnlocked()
@@ -530,8 +531,8 @@ Page DisplayPage()
     rows.push_back(Choice(
         "Framerate",
         Fixed("Original keeps the PS2's frame rate. Unlocked draws frames "
-              "between the game's own, up to 60 a second; the game itself "
-              "still runs at its own speed."),
+              "between the game's own, up to your display's refresh rate or "
+              "120 a second; the game itself still runs at its own speed."),
         {"Original", "Unlocked"}, [] { return FramerateUnlocked() ? 1 : 0; },
         [](int unlocked) { SetFramerateUnlocked(unlocked != 0); }));
     rows.push_back(Choice(
