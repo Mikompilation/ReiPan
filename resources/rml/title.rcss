@@ -1,0 +1,114 @@
+/*
+ * The title screen, over the game's own: the room or the movie behind, and
+ * the logo, which title_menu.c moves up while a list is open.  The game set
+ * one entry at a time between two arrows at y 372; here the whole list stands
+ * in a column under the logo.
+ */
+
+#shade
+{
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 200dp;
+    bottom: 0;
+    decorator: vertical-gradient(#04070a00 #04070ad8);
+}
+
+/* One of the three at a time.  The animation hangs on the class, so it runs
+ * each time a screen comes up. */
+.screen
+{
+    display: none;
+}
+
+.screen.shown
+{
+    display: block;
+    animation: 0.25s quadratic-out rise-in;
+}
+
+/* ---- press START ------------------------------------------------------- */
+
+/* Where the game's own line stood, above the copyright. */
+#press
+{
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 372dp;
+    text-align: center;
+}
+
+#press-text
+{
+    font-size: 17dp;
+    letter-spacing: 3dp;
+    color: #f6f2e2;
+    font-effect: glow(1dp 4dp 0dp 0dp #2f8a70aa);
+    animation: 1.4s cubic-in-out infinite alternate breathe;
+}
+
+@keyframes breathe
+{
+    from { opacity: 0.35; }
+    to   { opacity: 1; }
+}
+
+/* ---- the lists --------------------------------------------------------- */
+
+.list
+{
+    position: absolute;
+    left: 50%;
+    width: 240dp;
+    margin-left: -120dp;
+    text-align: center;
+}
+
+#menu
+{
+    top: 258dp;
+}
+
+#difficulty
+{
+    top: 242dp;
+}
+
+.list .title
+{
+    font-size: 19dp;
+    margin-bottom: 4dp;
+}
+
+.items
+{
+    padding: 5dp 0;
+}
+
+.entry
+{
+    height: 25dp;
+    line-height: 25dp;
+    font-size: 16dp;
+    letter-spacing: 1dp;
+    color: #b4bba8;
+    cursor: pointer;
+}
+
+/* Centred, so the glow is the one that fades both ways. */
+.entry.selected
+{
+    border-left-color: #00000000;
+    decorator: image(images/cursor_bar.png);
+    color: #f6f2e2;
+    font-effect: glow(0dp 3dp 0dp 0dp #2f8a7099);
+}
+
+#prompts
+{
+    position: absolute;
+    right: 24dp;
+    bottom: 14dp;
+}

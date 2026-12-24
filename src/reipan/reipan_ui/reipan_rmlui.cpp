@@ -1,6 +1,7 @@
 #include "reipan_rmlui.h"
 #include "reipan_rml_options.h"
 #include "reipan_rml_pause.h"
+#include "reipan_rml_title.h"
 #include "../io/reipan_file.h"
 #include "../io/reipan_input.h"
 #include "../io/reipan_paths.h"
@@ -1210,11 +1211,13 @@ bool Init(SDL_Window *window, SDL_GPUDevice *device, SDL_GPUTextureFormat format
 
     ReiPanRmlOptions::Init(g_rml.context);
     ReiPanRmlPause::Init(g_rml.context);
+    ReiPanRmlTitle::Init(g_rml.context);
     return true;
 }
 
 void Shutdown()
 {
+    ReiPanRmlTitle::Shutdown();
     ReiPanRmlPause::Shutdown();
     ReiPanRmlOptions::Shutdown();
     if (g_rml.rml_initialised)
@@ -1271,6 +1274,7 @@ void Frame()
     }
     ReiPanRmlOptions::Frame();
     ReiPanRmlPause::Frame();
+    ReiPanRmlTitle::Frame();
     g_rml.context->Update();
 
     DrawList &frame = g_rml.frame;

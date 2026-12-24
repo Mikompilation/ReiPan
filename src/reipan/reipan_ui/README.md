@@ -17,6 +17,13 @@ through `rmlui.vert`/`rmlui.frag`, input (keys, mouse, and the pad as keys),
 and the one `Rml::Context`. Each screen is a file of its own that loads its
 document and handles its events:
 
+- `reipan_rml_title.cpp` -- the title screen: Press START, the menu as one
+  column (New Game, Load Game, Album, Options and the port's own Exit Game,
+  which closes the game after a yes / no) and the difficulty select, in place
+  of the text TITLE_PHF draws one entry at a time. The logo is still the
+  layout's; `outgame/title_menu.c` hides the rest and moves the logo up while
+  a list is open. The disc's Video entry (50 / 60 Hz) is left out of both
+  menus.
 - `reipan_rml_pause.cpp` -- the in-game pause screen: Continue, Options,
   Quit, in place of the layout menu `ingame/pause/prg/pause.c` starts.
   Options opens the options screen over it.

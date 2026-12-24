@@ -14,6 +14,12 @@
  *  option / video (-> 51, 9, 8, 7, 18); Title_NewGame (51) picks the
  *  difficulty (-> 9 Story_Main).
  *
+ *  PC: the text over the logo -- Press START, the menu, the difficulties and
+ *  the button hints -- is the port's RmlUi title screen (reipan_rml_title.h)
+ *  when it can come up; the phases here ask it what the player did and act on
+ *  it as on the pad. It adds Exit Game. The video entry (the 50 / 60 Hz
+ *  select, phase 18) is gone from both menus: Options has the port's.
+ *
  *  FF3 reads the singletons through gp-relative cached pointers; nothing
  *  depends on the cache, so calls go to the getters directly. FF3 0x0025e9a8
  *  (GPhaseCtrl) and 0x0025e9c8 (the AlbumViewCtrl static) are the
@@ -34,6 +40,7 @@
 #include "outgame/title_obj.h"             // TITLE_OBJ
 #include "outgame/title_room.h"            // PC: the room backdrop (TitleRoom*)
 #include "reipan/reipan_ui/reipan_rml_options.h"  // PC: the RmlUi options screen
+#include "reipan/reipan_ui/reipan_rml_title.h"    // PC: the RmlUi title screen
 #include "ingame/sound/snd_ctrl.h"
 #include "main/gphase.h"
 #include "main/gphase_tree.h"               // GPHASE_TREE::Reset
@@ -53,7 +60,7 @@
 // Menu cursors.
 enum
 {
-    TITLE_CSR_MENU = 0x11,              // title menu: new game, load game, album, option, video
+    TITLE_CSR_MENU = 0x11,              // title menu: new game, load game, album, option (FF3: and video)
     TITLE_CSR_DIFF = 0x33,              // difficulty: easy, normal, hard, nightmare
 };
 
@@ -83,6 +90,81 @@ static int TitleLayoutHandle(void)
 static int TitleLayoutIsLoadEnd(void)
 {
     return BpCtlIsLoadEnd(GetSysWrk()->GetLanguage() + TITLE_PHF);
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: the RmlUi title screen (reipan_rml_title.h)
+// ──────────────────────────────────────────────────────────────────────
+
+static const float TITLE_LOGO_RAISE = -92.0f;   // the logo above an open list
+static float       title_logo_y;                // where the layout is drawn
+static float       title_logo_to;               // and where it is going
+
+// The layout's own text goes for good; the logo and the copyright stay. The
+// "R" sprites are the ones the item hooks draw from: the layout parks them
+// just below the screen, where raising the logo would bring them into view.
+static void TitleRmlHideLayoutText(int handle)
+{
+    static const char *const names[] =
+    {
+        "R start", "menu", "arw", "menu_diffuculty", "arw_diffuculty",
+        "R newgame", "R loadgame", "R albm", "R opt", "R Video", "R arw",
+        "R esy", "R nml", "R hrd", "R nightmare",
+    };
+
+    for (const char *name : names)
+        B2dCtlSetItemDispByName(handle, name, 0);
+}
+
+// A list opens or closes: the logo makes room for it, and the copyright, which
+// the list would cross on the way, is only under Press START.
+static void TitleRmlSetListOpen(int open)
+{
+    if (!ReiPan_RmlTitleIsAvailable())
+        return;
+    title_logo_to = open ? TITLE_LOGO_RAISE : 0.0f;
+    B2dCtlSetItemDispByName(TitleLayoutHandle(), "R tecmo", !open);
+}
+
+// Every frame of Title_Mode: the logo eases to its place.
+static void TitleRmlMoveLogo(void)
+{
+    if (!ReiPan_RmlTitleIsAvailable())
+        return;
+
+    float step = (title_logo_to - title_logo_y) * 0.25f;
+
+    if (step > -0.25f && step < 0.25f)
+        title_logo_y = title_logo_to;
+    else
+        title_logo_y += step;
+    if (BpCtlIsDataReady(TitleLayoutHandle()) == 1)
+        B2dCtlSetPos(TitleLayoutHandle(), 0, (int)title_logo_y);
+}
+
+// What the player did on the list of cursor `csr`, the game's cursor kept with
+// the screen's. A scripted pad (REIPAN_AUTOPAD) is still read by the callers:
+// the real one reaches the game only while no screen is up.
+static int TitleRmlRead(int csr)
+{
+    int command = ReiPan_RmlTitleConsumeCommand();
+    int pos     = ReiPan_RmlTitleGetCursor();
+
+    if (pos >= 0 && pos != MenuCsrGetPos(csr))
+        MenuCsrSetPos(csr, pos);
+    return command;
+}
+
+static u_int TitleOpenDifficulties(void)
+{
+    u_int open = 0;
+
+    for (int i = 0; i < 4; i++)
+    {
+        if (TitleMenuIsItemOpen(i))
+            open |= 1u << i;
+    }
+    return open;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -374,6 +456,7 @@ int init_Title_Mode(void)
         GetCmnFadeLayer()->Term();
         GetCmnFadeLayer()->Reset();
         title_bgm_load = 0;
+        title_logo_y = title_logo_to = 0.0f;            // PC
         title_start_flg.mode = 0;
         // PC: the stream is the title theme, or the track chosen for the title
         // (outgame/title_room.c, TitleRoomTitleBgm).
@@ -383,7 +466,7 @@ int init_Title_Mode(void)
             title_bgm_load = 1;
         }
         pad_wrk[0].stick_dpad = 1;
-        MenuCsrInit(TITLE_CSR_MENU, 5, 1, 0);
+        MenuCsrInit(TITLE_CSR_MENU, 4, 1, 0);           // PC: FF3 has 5, video the last
         MenuCsrInitWithFilter(TitleNewGameCsrFilter, TITLE_CSR_DIFF, 4, 1, 3);
         title_menu_obj = new TITLE_MENU_OBJ;
         title_menu_obj->len    = 8;
@@ -437,6 +520,8 @@ int init_Title_Mode(void)
         handle = TitleLayoutHandle();
         B2dCtlSetItemDispByName(handle, "R csl", 0);
         B2dSetHookList(handle, title_menu_hooks);
+        if (ReiPan_RmlTitleIsAvailable())               // PC
+            TitleRmlHideLayoutText(handle);
         return 1;
     }
 
@@ -487,6 +572,7 @@ void pre_Title_Mode(void)
     DispSqrRect(0.0f, 0.0f, 640.0f, 448.0f, 0, 0, 0, 0, 0x80);    /* sdata 0x3726d8, 0x3726dc */
     TitleRoomDrawBackdrop();            // PC: the room backdrop, under the layouts (outgame/title_room.c)
     GetCmnFadeLayer()->Update();
+    TitleRmlMoveLogo();                 // PC
     BpCtlMain();
 }
 
@@ -508,6 +594,7 @@ int init_Title_Top(void)
     if (ctrl->leaf->state_cnt == 0)
     {
         title_top_cnt = 0;
+        TitleRmlSetListOpen(0);         // PC
         // Back from the menu, or in from the boot / the attract movie.
         BpPlayLabel(TitleLayoutHandle(), GetGPhaseCtrl()->from == 17 ? "START_back" : "START_in");
         GetGPhaseCtrl()->leaf->state_cnt = 1;
@@ -528,13 +615,20 @@ int end_Title_Top(void)
 // FF3 0x0025da20
 int one_Title_Top(void)
 {
+    int start = 0;
+
     title_top_cnt++;
     // PC: the room backdrop holds the attract movie off unless asked for
     // (outgame/title_room.c; the movie player borrows the room's memory).
     if (TitleRoomHoldsAttract())
         title_top_cnt = 0;
-    ReiPan_MenuMouseConfirm();          // PC: a click is "press START"
-    if (CheckPadTrgPlaySe((u_short)(pad_key[PAD_KEY_OK] | 0x800), TITLE_SE_OK, 0))
+    if (ReiPan_RmlTitleShowPress())     // PC
+        start = ReiPan_RmlTitleConsumeCommand() == REIPAN_RML_TITLE_START;
+    else
+        ReiPan_MenuMouseConfirm();      // PC: a click is "press START"
+    if (start)
+        SndSePlay(TITLE_SE_OK, 100, 0x1000, 0, nullptr, 0);
+    if (start || CheckPadTrgPlaySe((u_short)(pad_key[PAD_KEY_OK] | 0x800), TITLE_SE_OK, 0))
     {
         GetGPhaseCtrl()->SetNext(17, 0);  // Title_Menu
         return 1;
@@ -643,10 +737,14 @@ int init_Title_Menu(void)
         title_menu_obj->Reset();
         // In from the top screen, or back from a sub-menu.
         BpPlayLabel(TitleLayoutHandle(), GetGPhaseCtrl()->from == 15 ? "START_next" : "back");
-        fade = GetCmnFadeLayer();
-        fade->base_alpha = 0x80;
-        GetCmnFadeLayer()->SetItemHandle(nullptr);
-        GetCmnFadeLayer()->Show(0);
+        TitleRmlSetListOpen(1);                         // PC
+        if (!ReiPan_RmlTitleShowMenu(title_menu_csr))   // PC: it has its own button hints
+        {
+            fade = GetCmnFadeLayer();
+            fade->base_alpha = 0x80;
+            GetCmnFadeLayer()->SetItemHandle(nullptr);
+            GetCmnFadeLayer()->Show(0);
+        }
         GetGPhaseCtrl()->leaf->state_cnt = 1;
     }
     else if (ctrl->leaf->state_cnt == 1)
@@ -688,6 +786,8 @@ int one_Title_Menu(void)
     // Phase of each item (stack copy of the five halfwords): Title_NewGame,
     // Story_Main (load game), 8 (album), Option_Main, Title_FrameRate_Sel.
     static const short next[5] = { 51, 9, 8, 7, 18 };
+    int command = REIPAN_RML_TITLE_NONE;
+    int rml;
     int pos;
 
     // PC: Options is the port's RmlUi options screen (reipan_rml_options.h)
@@ -696,12 +796,20 @@ int one_Title_Menu(void)
     if (ReiPan_RmlOptionsIsOpen())
         return 0;
 
-    TitleMenuMouse("arw");              // PC
+    rml = ReiPan_RmlTitleShowMenu(MenuCsrGetPos(TITLE_CSR_MENU));   // PC
+    if (rml)
+        command = TitleRmlRead(TITLE_CSR_MENU);
+    else
+        TitleMenuMouse("arw");          // PC
     MenuCsrUpdate(TITLE_CSR_MENU, 0);
     if (MenuCsrIsMovedSe(TITLE_CSR_MENU, TITLE_SE_MOVE))
+    {
+        if (rml)
+            ReiPan_RmlTitleSetCursor(MenuCsrGetPos(TITLE_CSR_MENU));
         return 0;
+    }
 
-    if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], -1, 0))
+    if (command == REIPAN_RML_TITLE_CHOOSE || CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], -1, 0))
     {
         pos = MenuCsrGetPos(TITLE_CSR_MENU);
         if (pos == 3 && ReiPan_RmlOptionsOpen(REIPAN_RML_OPTIONS_FROM_TITLE))  // PC
@@ -721,7 +829,10 @@ int one_Title_Menu(void)
         return 1;
     }
 
-    if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_CANCEL], TITLE_SE_CANCEL, 0))
+    if (command == REIPAN_RML_TITLE_BACK)                           // PC
+        SndSePlay(TITLE_SE_CANCEL, 100, 0x1000, 0, nullptr, 0);
+    if (command == REIPAN_RML_TITLE_BACK ||
+        CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_CANCEL], TITLE_SE_CANCEL, 0))
     {
         BpPlayLabel(TitleLayoutHandle(), "START_back");
         GetGPhaseCtrl()->SetNext(15, 0);  // Title_Top
@@ -733,6 +844,10 @@ int one_Title_Menu(void)
 // FF3 0x0025e110
 void pre_Title_Menu(void)
 {
+    // PC: no blank frame while the menu and the difficulties (its child phase)
+    // change places, or while a layout label still plays.
+    if (!ReiPan_RmlOptionsIsOpen())
+        ReiPan_RmlTitleKeep();
 }
 
 // FF3 0x0025e118
@@ -789,20 +904,33 @@ int end_Title_NewGame(void)
 // callcheck: GetLanguage, GetSysWrk, BpCtlGetHandleByFileNo (TitleLayoutHandle)
 int one_Title_NewGame(void)
 {
-    TitleMenuMouse("arw_diffuculty");   // PC
+    int command = REIPAN_RML_TITLE_NONE;
+    int rml = ReiPan_RmlTitleShowDifficulty(MenuCsrGetPos(TITLE_CSR_DIFF), TitleOpenDifficulties());   // PC
+
+    if (rml)
+        command = TitleRmlRead(TITLE_CSR_DIFF);
+    else
+        TitleMenuMouse("arw_diffuculty");   // PC
     MenuCsrUpdate(TITLE_CSR_DIFF, 0);
     if (MenuCsrIsMovedSe(TITLE_CSR_DIFF, TITLE_SE_MOVE))
+    {
+        if (rml)
+            ReiPan_RmlTitleSetCursor(MenuCsrGetPos(TITLE_CSR_DIFF));
         return 1;
+    }
 
-    if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], -1, 0))
+    if (command == REIPAN_RML_TITLE_CHOOSE || CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], -1, 0))
     {
         SndSeBankReleaseAfterPlay(SndSePlay(TITLE_SE_START, 100, 0x1000, 0, nullptr, 0),
                                   MENU_START_BD_BD, 1);
         BpPlayLabel(TitleLayoutHandle(), "diffuculty_next");
         GetGPhaseCtrl()->SetNext(9, 0);   // Story_Main
     }
-    else if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_CANCEL], TITLE_SE_CANCEL, 0))
+    else if (command == REIPAN_RML_TITLE_BACK ||
+             CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_CANCEL], TITLE_SE_CANCEL, 0))
     {
+        if (command == REIPAN_RML_TITLE_BACK)                       // PC
+            SndSePlay(TITLE_SE_CANCEL, 100, 0x1000, 0, nullptr, 0);
         BpPlayLabel(TitleLayoutHandle(), "difficulty_back");
         GetGPhaseCtrl()->SetNext(17, 0);  // Title_Menu
     }
