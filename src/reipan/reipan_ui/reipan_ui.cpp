@@ -50,7 +50,7 @@ bool g_frame_started;
 bool g_frame_rendered;
 bool g_previous_rb;
 bool g_windowing_chord_latched;
-bool g_show_main_menu_bar = true;
+bool g_show_main_menu_bar = false;
 bool g_show_performance_summary;
 /* Summary trimmed to its first line.  The frame rate is the figure worth
  * leaving on screen; the rest of the block is for when something is wrong. */
@@ -2955,7 +2955,7 @@ void DrawMainMenuBar()
     ReiPan_GameMouseGetSettings(&mouse);
     if (mouse.look)
     {
-        const char *hint = "F1 hides this bar and lets the mouse look around";
+        const char *hint = "F1 (L3+Start) hides this bar and lets the mouse look around";
         const float width = ImGui::CalcTextSize(hint).x;
         const float x = ImGui::GetWindowWidth() - width - 12.0f;
         if (x > ImGui::GetCursorPosX())
@@ -3585,7 +3585,7 @@ void Shutdown()
     g_frame_rendered = false;
     g_previous_rb = false;
     g_windowing_chord_latched = false;
-    g_show_main_menu_bar = true;
+    g_show_main_menu_bar = false;
     g_show_performance_summary = false;
     g_summary_fps_only = false;
     g_show_performance_graphs = false;
@@ -3615,6 +3615,23 @@ void ProcessEvent(const SDL_Event *event)
         ImGui_ImplSDL3_ProcessEvent(event);
         bool toggle = event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat &&
                       event->key.scancode == SDL_SCANCODE_F1;
+        /* L3+Start, in either order, on any pad: the controller's F1.  Both
+         * buttons are swallowed until let go, so the Start that completes the
+         * chord does not also open the game's pause menu. */
+        if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+        {
+            SDL_Gamepad *pad = SDL_GetGamepadFromID(event->gbutton.which);
+            const Uint8 button = event->gbutton.button;
+            if (pad != nullptr &&
+                ((button == SDL_GAMEPAD_BUTTON_START &&
+                  SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) ||
+                 (button == SDL_GAMEPAD_BUTTON_LEFT_STICK &&
+                  SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START))))
+            {
+                toggle = true;
+                ReiPan_InputSwallowHeld();
+            }
+        }
         if (toggle)
         {
             g_show_main_menu_bar = !g_show_main_menu_bar;

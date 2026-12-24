@@ -776,6 +776,21 @@ void ReiPan_InputSetOverlaySuppressed(int suppressed)
     }
 }
 
+void ReiPan_InputSwallowHeld(void)
+{
+    const bool *keys = SDL_GetKeyboardState(0);
+    int         i;
+
+    EnsureBindings();
+    for (i = 0; i < REIPAN_PAD_BUTTON_COUNT; i++)
+    {
+        if (ButtonHeldRaw(i, keys))
+        {
+            s_release_mask |= 1u << i;
+        }
+    }
+}
+
 int ReiPan_InputIsSuppressed(void)
 {
     return s_suppressed;
