@@ -172,7 +172,7 @@ void ReiPan_InputSetMenuSuppressed(int suppressed);
 void ReiPan_InputSetOverlaySuppressed(int suppressed);
 
 // Every button down right now reads as released until it is let go, so a
-// chord the overlay takes for itself (L3+Start) does not reach the game too.
+// chord the overlay takes for itself (L3+R1) does not reach the game too.
 void ReiPan_InputSwallowHeld(void);
 
 // What the ImGui overlay wants this frame.  A click or a key it is taking is not

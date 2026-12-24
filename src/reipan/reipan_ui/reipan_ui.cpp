@@ -2955,7 +2955,7 @@ void DrawMainMenuBar()
     ReiPan_GameMouseGetSettings(&mouse);
     if (mouse.look)
     {
-        const char *hint = "F1 (L3+Start) hides this bar and lets the mouse look around";
+        const char *hint = "F1 (L3+R1) hides this bar and lets the mouse look around";
         const float width = ImGui::CalcTextSize(hint).x;
         const float x = ImGui::GetWindowWidth() - width - 12.0f;
         if (x > ImGui::GetCursorPosX())
@@ -3615,18 +3615,18 @@ void ProcessEvent(const SDL_Event *event)
         ImGui_ImplSDL3_ProcessEvent(event);
         bool toggle = event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat &&
                       event->key.scancode == SDL_SCANCODE_F1;
-        /* L3+Start, in either order, on any pad: the controller's F1.  Both
-         * buttons are swallowed until let go, so the Start that completes the
-         * chord does not also open the game's pause menu. */
+        /* L3+R1, in either order, on any pad: the controller's F1.  Both
+         * buttons are swallowed until let go, so the R1 that completes the
+         * chord does not also reach the game. */
         if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
         {
             SDL_Gamepad *pad = SDL_GetGamepadFromID(event->gbutton.which);
             const Uint8 button = event->gbutton.button;
             if (pad != nullptr &&
-                ((button == SDL_GAMEPAD_BUTTON_START &&
+                ((button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER &&
                   SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) ||
                  (button == SDL_GAMEPAD_BUTTON_LEFT_STICK &&
-                  SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START))))
+                  SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))))
             {
                 toggle = true;
                 ReiPan_InputSwallowHeld();

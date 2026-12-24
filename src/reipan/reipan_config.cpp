@@ -184,7 +184,7 @@ ReiPan_Config reipan_config = {
         /* .trigger_strength  = */ 1.0f,
         /* .camera            = */ 0,
     },
-    /* Hidden on a first run: F1, or L3+Start on a pad, brings it up. */
+    /* Hidden on a first run: F1, or L3+R1 on a pad, brings it up. */
     /* .overlay_menu_bar = */ 0,
     /* .undub = */ {
         /* .enabled           = */ 0,
@@ -1709,7 +1709,7 @@ int ReiPan_ConfigSave(void)
     const std::string camera_section = BuildCameraSection() + BuildMouseSection() +
         BuildGyroSection() + BuildRumbleSection() +
         "\n[overlay]\n"
-        "; The menu bar F1 (or L3+Start) shows and hides, as it was left.\n"
+        "; The menu bar F1 (or L3+R1) shows and hides, as it was left.\n"
         "menu_bar = " + std::to_string(reipan_config.overlay_menu_bar != 0 ? 1 : 0) +
         "\n" + BuildUndubSection();
     const std::string title_section = TitleText();

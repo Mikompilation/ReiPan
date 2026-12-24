@@ -270,7 +270,7 @@ typedef struct ReiPan_Config
     ReiPan_ConfigMouse    mouse;
     ReiPan_ConfigGyro     gyro;
     ReiPan_ConfigRumble   rumble;
-    int overlay_menu_bar;    /* overlay bar up (F1 / L3+Start), [overlay] */
+    int overlay_menu_bar;    /* overlay bar up (F1 / L3+R1), [overlay] */
     ReiPan_ConfigUndub    undub;
 } ReiPan_Config;
 
