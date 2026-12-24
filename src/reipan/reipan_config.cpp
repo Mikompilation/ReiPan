@@ -186,6 +186,7 @@ ReiPan_Config reipan_config = {
     },
     /* Hidden on a first run: F1, or L3+R1 on a pad, brings it up. */
     /* .overlay_menu_bar = */ 0,
+    /* .minimap = */ 0,
     /* .undub = */ {
         /* .enabled           = */ 0,
         /* .disc              = */ "",
@@ -1404,6 +1405,7 @@ static void ConfigLoadOnce(void)
     ReadInt("profiler", "summary", &reipan_config.profiler_summary);
     ReadInt("profiler", "fps_only", &reipan_config.profiler_fps_only);
     ReadInt("overlay", "menu_bar", &reipan_config.overlay_menu_bar);
+    ReadInt("game", "minimap", &reipan_config.minimap);
     ReadInt("undub", "enabled", &reipan_config.undub.enabled);
     ReadString("undub", "disc", reipan_config.undub.disc,
                sizeof(reipan_config.undub.disc));
@@ -1642,6 +1644,17 @@ std::string BuildRumbleSection()
     return text;
 }
 
+/* [game]. */
+std::string BuildGameSection()
+{
+    return std::string(
+               "\n[game]\n"
+               "; 1 keeps a small map of the rooms around the player in the corner of\n"
+               ";   the screen during play. The original has none.\n"
+               "minimap = ") +
+           (reipan_config.minimap != 0 ? "1\n" : "0\n");
+}
+
 /* [undub]. */
 std::string BuildUndubSection()
 {
@@ -1707,7 +1720,7 @@ int ReiPan_ConfigSave(void)
      * regenerating it on the resize pass would be pure waste. */
     const std::string input_section = BuildInputSection();
     const std::string camera_section = BuildCameraSection() + BuildMouseSection() +
-        BuildGyroSection() + BuildRumbleSection() +
+        BuildGyroSection() + BuildRumbleSection() + BuildGameSection() +
         "\n[overlay]\n"
         "; The menu bar F1 (or L3+R1) shows and hides, as it was left.\n"
         "menu_bar = " + std::to_string(reipan_config.overlay_menu_bar != 0 ? 1 : 0) +

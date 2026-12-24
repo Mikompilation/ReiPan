@@ -100,6 +100,9 @@ tests each motor, and can add the Camera Obscura (the shutter, the charge and
 shutter chances), which the original does not shake for. A controller that Steam
 Input stands in for only has its grips.
 
+**Options → Game → Minimap** keeps a small map of the rooms around you in the
+corner of the screen. It is off by default.
+
 ## Japanese voices (undub)
 
 With your own copy of the Japanese release, Zero: Shisei no Koe (SLPS-25544),

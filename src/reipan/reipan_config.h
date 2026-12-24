@@ -271,6 +271,7 @@ typedef struct ReiPan_Config
     ReiPan_ConfigGyro     gyro;
     ReiPan_ConfigRumble   rumble;
     int overlay_menu_bar;    /* overlay bar up (F1 / L3+R1), [overlay] */
+    int minimap;             /* the rooms round the player, in play, [game] */
     ReiPan_ConfigUndub    undub;
 } ReiPan_Config;
 
