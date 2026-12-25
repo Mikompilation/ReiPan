@@ -36,8 +36,8 @@ document and handles its events:
   `pause.c` runs the backdrop the game's option screens have there under it:
   the menu background with its snow and fog.  Its Bindings section rebinds
   `reipan_input`'s buttons and stick directions as the overlay's Settings >
-  Controls window does, a keyboard and a controller cell per row; a cell
-  waiting for its key or button takes the raw SDL events
+  Controls window does, a keyboard / mouse and a controller cell per row; a
+  cell waiting for its key, mouse button, wheel or pad button takes the raw SDL events
   (`ReiPanRmlOptions::TakeEvent`) before the backend turns them into keys.
 - `reipan_rml_gamefiles.cpp` -- the screen for a boot that finds no game: the
   player chooses a disc image or IMG_BD.BIN, the choice is checked and saved

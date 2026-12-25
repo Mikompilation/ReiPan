@@ -18,7 +18,9 @@
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -172,11 +174,13 @@ struct Capture
 };
 
 /* The key, button or axis that ended a capture, kept from the menu until it
- * is let go: a REIPAN_SRC_* kind and its code. */
+ * is let go: a REIPAN_SRC_* kind and its code, and for the wheel, which has no
+ * letting go, when its flick counts as over. */
 struct Held
 {
     int kind = REIPAN_SRC_NONE;
     int code = 0;
+    Uint64 until = 0;
 };
 
 /* Something a control answers to, and the control: a button (0..15) or a
@@ -1259,11 +1263,11 @@ Page ControlsPage()
  *  The game's 16 buttons and its sticks' four axes are all it reads
  *  (io/reipan_input.h), so a binding changed here moves that control
  *  everywhere at once: play, the game's menus and its raw pad tests alike.
- *  A row is one of them, with a cell for the keyboard and one for the
- *  controller.  Choosing a cell waits for the key, the button or trigger, or
- *  the stick, taken from the raw events (TakeEvent) before the backend makes
- *  menu keys of them.  Escape gives up and Backspace leaves the cell unbound,
- *  as in the overlay; Delete or Square on a cell clears it too.  A source two
+ *  A row is one of them, with a cell for the keyboard and mouse and one for
+ *  the controller.  Choosing a cell waits for the key, the mouse button or
+ *  wheel, the pad's button or trigger, or the stick, taken from the raw events
+ *  (TakeEvent) before the backend makes menu keys of them.  Escape gives up
+ *  and Backspace leaves the cell unbound, as in the overlay; Delete or Square on a cell clears it too.  A source two
  *  controls answer to is allowed -- both fire -- and is pointed out, because
  *  it is almost always a mistake.  The menus' own keys and buttons do not go
  *  through the bindings, so no binding can lock the player out of them.
@@ -1274,6 +1278,8 @@ Page ControlsPage()
  * to a button does not bind itself; and where it counts as let go. */
 constexpr int kCaptureTravel = 16000;
 constexpr int kReleaseTravel = 8000;
+/* How long after its last notch a bound flick of the wheel counts as over. */
+constexpr Uint64 kWheelRestMs = 250;
 /* The threshold the input layer gives an axis source by default
  * (REIPAN_TRIGGER_THRESHOLD), so the settings file need not spell it out. */
 constexpr int kAxisThreshold = 8000;
@@ -1413,11 +1419,35 @@ std::string PadAxisText(int axis, int dir)
     }
 }
 
+std::string MouseButtonText(int button)
+{
+    switch (button)
+    {
+    case SDL_BUTTON_LEFT: return "Left click";
+    case SDL_BUTTON_RIGHT: return "Right click";
+    case SDL_BUTTON_MIDDLE: return "Middle click";
+    default: return "Mouse " + std::to_string(button);
+    }
+}
+
+std::string MouseWheelText(int direction)
+{
+    switch (direction)
+    {
+    case REIPAN_WHEEL_UP: return "Wheel up";
+    case REIPAN_WHEEL_DOWN: return "Wheel down";
+    case REIPAN_WHEEL_LEFT: return "Wheel left";
+    default: return "Wheel right";
+    }
+}
+
 std::string SourceText(const ReiPan_InputSource &src)
 {
     switch (src.kind)
     {
     case REIPAN_SRC_KEY: return KeyText(src.code);
+    case REIPAN_SRC_MOUSE_BUTTON: return MouseButtonText(src.code);
+    case REIPAN_SRC_MOUSE_WHEEL: return MouseWheelText(src.code);
     case REIPAN_SRC_PAD_BUTTON: return PadButtonText(src.code);
     case REIPAN_SRC_PAD_AXIS: return PadAxisText(src.code, src.dir);
     default: return "";
@@ -1428,7 +1458,8 @@ std::string SourceText(const ReiPan_InputSource &src)
 
 bool IsKeyboard(const ReiPan_InputSource &src)
 {
-    return src.kind == REIPAN_SRC_KEY;
+    return src.kind == REIPAN_SRC_KEY || src.kind == REIPAN_SRC_MOUSE_BUTTON ||
+           src.kind == REIPAN_SRC_MOUSE_WHEEL;
 }
 
 bool IsController(const ReiPan_InputSource &src)
@@ -1455,9 +1486,9 @@ ReiPan_InputSource AnalogHalf(const ReiPan_InputSource &analog, int side)
     return half;
 }
 
-/* A stick direction's keyboard cell is its digital source when that is a
- * key; its controller cell is its half of the analog axis, and the digital
- * source when that is a pad's. */
+/* A stick direction's keyboard cell is its digital source when that is a key
+ * or the mouse's; its controller cell is its half of the analog axis, and the
+ * digital source when that is a pad's. */
 std::vector<ReiPan_InputSource> CellSources(const Row &row, int cell)
 {
     std::vector<ReiPan_InputSource> sources;
@@ -1652,6 +1683,22 @@ void ClearCell(const Row &row, int cell)
 
 /* ---- waiting for the key, the button or the stick ------------------------ */
 
+bool HasAncestorClass(Rml::Element *element, const char *name, Rml::Element **found)
+{
+    for (; element != nullptr; element = element->GetParentNode())
+    {
+        if (element->IsClassSet(name))
+        {
+            if (found != nullptr)
+            {
+                *found = element;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 Row *CaptureRow()
 {
     const RowRef ref = g_opt.capture.row;
@@ -1698,12 +1745,41 @@ void EndCapture(int held_kind, int held_code)
     g_opt.capture = Capture();
     g_opt.held.kind = held_kind;
     g_opt.held.code = held_code;
+    g_opt.held.until = SDL_GetTicks() + kWheelRestMs;
 }
 
 void Bind(const Row &row, int cell, const ReiPan_InputSource &src)
 {
     SetCell(row, cell, &src);
     ReiPanRmlCommon::PlayDecide();
+}
+
+/* The pointer is on one of the prompts, which stay buttons while a cell waits:
+ * the mouse's way to give up, or to leave the cell unbound. */
+bool PointerOnPrompt()
+{
+    Rml::Element *element =
+        g_opt.context != nullptr ? g_opt.context->GetHoverElement() : nullptr;
+    return HasAncestorClass(element, "prompt", nullptr);
+}
+
+/* The way a wheel event turns, or 0 for less than half a notch -- a
+ * touchpad's drift.  The finger's direction rather than the content's, as
+ * reipan_input reads it. */
+int WheelDirection(const SDL_MouseWheelEvent &wheel)
+{
+    const float sign = wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+    const float x = wheel.x * sign;
+    const float y = wheel.y * sign;
+    if (std::fabs(y) >= std::fabs(x) && std::fabs(y) >= 0.5f)
+    {
+        return y > 0.0f ? REIPAN_WHEEL_UP : REIPAN_WHEEL_DOWN;
+    }
+    if (std::fabs(x) >= 0.5f)
+    {
+        return x > 0.0f ? REIPAN_WHEEL_RIGHT : REIPAN_WHEEL_LEFT;
+    }
+    return 0;
 }
 
 bool TakeCaptureEvent(const SDL_Event &event)
@@ -1776,6 +1852,37 @@ bool TakeCaptureEvent(const SDL_Event &event)
         EndCapture(REIPAN_SRC_PAD_AXIS, axis);
         return true;
     }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    {
+        /* Any button binds, the left one too, except on the prompts.  Where a
+         * controller's input is wanted -- and for a finger -- a click is the
+         * menu's, and gives up (HandlePointer). */
+        const int button = event.button.button;
+        if (cell != kCellKeyboard || event.button.which == SDL_TOUCH_MOUSEID ||
+            (button == SDL_BUTTON_LEFT && PointerOnPrompt()))
+        {
+            return false;
+        }
+        if (button > SDL_BUTTON_X2)
+        {
+            return true; /* a sixth button has no name in reipan_input */
+        }
+        Bind(*row, cell, ReiPan_InputSource{REIPAN_SRC_MOUSE_BUTTON, button, 0, 0});
+        EndCapture(REIPAN_SRC_MOUSE_BUTTON, button);
+        return true;
+    }
+    case SDL_EVENT_MOUSE_WHEEL:
+    {
+        const int direction = WheelDirection(event.wheel);
+        if (cell == kCellKeyboard && direction != 0 &&
+            event.wheel.which != SDL_TOUCH_MOUSEID)
+        {
+            Bind(*row, cell,
+                 ReiPan_InputSource{REIPAN_SRC_MOUSE_WHEEL, direction, 0, 0});
+            EndCapture(REIPAN_SRC_MOUSE_WHEEL, direction);
+        }
+        return true;
+    }
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_TEXT_INPUT:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -1804,6 +1911,28 @@ bool TakeHeldEvent(const SDL_Event &event)
                 held = Held();
             }
             return true;
+        }
+        break;
+    case REIPAN_SRC_MOUSE_BUTTON:
+        if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+             event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+            (int)event.button.button == held.code)
+        {
+            held = Held();
+            return event.type == SDL_EVENT_MOUSE_BUTTON_UP;
+        }
+        break;
+    case REIPAN_SRC_MOUSE_WHEEL:
+        if (event.type == SDL_EVENT_MOUSE_WHEEL)
+        {
+            /* The rest of the flick would scroll the page. */
+            const Uint64 now = SDL_GetTicks();
+            if (now < held.until)
+            {
+                held.until = now + kWheelRestMs;
+                return true;
+            }
+            held = Held();
         }
         break;
     case REIPAN_SRC_PAD_BUTTON:
@@ -1841,7 +1970,7 @@ std::string WaitingText(const Row &row, int cell)
 {
     if (cell == kCellKeyboard)
     {
-        return "Press a key...";
+        return "Press a key or click...";
     }
     return IsStick(row) ? "Push a stick..." : "Press a button...";
 }
@@ -1911,7 +2040,8 @@ std::string BindingHelp(const Row &row)
 {
     if (Capturing(row, kCellKeyboard))
     {
-        return "Press the key for " + row.full_label +
+        return "Press the key or mouse button, or turn the wheel, for " +
+               row.full_label +
                ". Escape gives up; Backspace leaves it unbound.";
     }
     if (Capturing(row, kCellController))
@@ -1948,7 +2078,7 @@ std::string BindingHelp(const Row &row)
 Row Columns(const char *label)
 {
     Row row = Heading(label);
-    row.names = {"Keyboard", "Controller"};
+    row.names = {"Keyboard / mouse", "Controller"};
     return row;
 }
 
@@ -2138,8 +2268,9 @@ Page BindingsPage()
     rows.push_back(Heading(""));
     rows.push_back(When(
         Action("Reset all bindings",
-               Fixed("Every key and controller binding above back to its "
-                     "default. The controller chosen stays chosen."),
+               Fixed("Every key, mouse button and controller binding above "
+                     "back to its default. The controller chosen stays "
+                     "chosen."),
                "Reset", [] {
                    g_opt.confirm.Open("Reset every binding to its default?", "",
                                       [] {
@@ -2173,9 +2304,21 @@ bool CameraOn()
     return CameraSettings().enabled != 0;
 }
 
+bool ShoulderOn()
+{
+    const ReiPan_OverShoulderSettings s = CameraSettings();
+    return s.enabled != 0 && s.first_person == 0;
+}
+
+bool FirstPersonOn()
+{
+    const ReiPan_OverShoulderSettings s = CameraSettings();
+    return s.enabled != 0 && s.first_person != 0;
+}
+
 Row CameraSlider(const char *label, const char *help, float min, float max,
                  float step, float ReiPan_OverShoulderSettings::*field,
-                 const char *format)
+                 const char *format, std::function<bool()> when = ShoulderOn)
 {
     return When(Slider(label, Fixed(help), min, max, step,
                        [field] { return CameraSettings().*field; },
@@ -2185,12 +2328,12 @@ Row CameraSlider(const char *label, const char *help, float min, float max,
                            });
                        },
                        Format(format)),
-                CameraOn);
+                std::move(when));
 }
 
 Row CameraToggle(const char *label, const char *help,
                  int ReiPan_OverShoulderSettings::*field, const char *off,
-                 const char *on)
+                 const char *on, std::function<bool()> when = ShoulderOn)
 {
     return When(Toggle(label, Fixed(help),
                        [field] { return CameraSettings().*field != 0; },
@@ -2200,7 +2343,7 @@ Row CameraToggle(const char *label, const char *help,
                            });
                        },
                        off, on),
-                CameraOn);
+                std::move(when));
 }
 
 Page CameraPage()
@@ -2210,16 +2353,15 @@ Page CameraPage()
 
     rows.push_back(Choice(
         "Camera view",
-        Fixed("Fixed: the game's own camera angles. Over the shoulder: a "
-              "camera behind and beside her that the right stick turns and R3 "
-              "puts back behind her; the left stick walks the way it is "
-              "pushed, as the camera sees it. Events, the Camera Obscura and "
-              "ladders keep their own cameras."),
-        {"Fixed", "Over the shoulder"},
-        [] { return CameraOn() ? 1 : 0; },
+        Fixed("The game's own angles, a camera behind her, or her own eyes. "
+              "The right stick or mouse looks and R3 centres the view. Events, "
+              "the Camera Obscura and ladders keep their own cameras."),
+        {"Fixed", "Over the shoulder", "First person"},
+        [] { return FirstPersonOn() ? 2 : CameraOn() ? 1 : 0; },
         [](int value) {
             EditCamera([value](ReiPan_OverShoulderSettings &s) {
                 s.enabled = value != 0 ? 1 : 0;
+                s.first_person = value == 2 ? 1 : 0;
             });
         }));
     rows.push_back(CameraToggle(
@@ -2233,13 +2375,9 @@ Page CameraPage()
     rows.push_back(When(
         Choice("Scare camera",
                Fixed("When the game cuts to an event camera while you can "
-                     "still walk -- a ghost appearing, something to look at, "
-                     "the dream's graveyard path. Guided: stay over the "
-                     "shoulder and turn once towards what the shot frames; "
-                     "the right stick or mouse takes over at once. Original: "
-                     "the game's own shot. Off: stay over the shoulder. "
-                     "Moments that take control away always play their own "
-                     "shot."),
+                     "still walk. Guided: keep the view and turn it once "
+                     "towards what the shot frames. Original: the game's own "
+                     "shot. Off: keep the view as it is."),
                {"Guided", "Original", "Off"},
                [] { return CameraSettings().scare_camera; },
                [](int value) {
@@ -2256,7 +2394,7 @@ Page CameraPage()
         "Vertical look",
         "Which way up and down turn the camera, on top of the Controls page's "
         "Point of view.",
-        &ReiPan_OverShoulderSettings::invert_y, "Normal", "Reverse"));
+        &ReiPan_OverShoulderSettings::invert_y, "Normal", "Reverse", CameraOn));
 
     rows.push_back(Heading("Framing"));
     rows.push_back(CameraSlider("Distance", "How far behind her the camera hangs.",
@@ -2271,9 +2409,15 @@ Page CameraPage()
     rows.push_back(CameraSlider("Field of view", "Vertical, in degrees.",
                                 35.0f, 80.0f, 1.0f,
                                 &ReiPan_OverShoulderSettings::fov_deg, "%.0f"));
+    rows.push_back(CameraSlider("First-person field of view",
+                                "Vertical, in degrees. The Camera Obscura's is about 48.",
+                                45.0f, 90.0f, 1.0f,
+                                &ReiPan_OverShoulderSettings::first_person_fov, "%.0f",
+                                FirstPersonOn));
     rows.push_back(CameraSlider("Look speed", "How fast the right stick turns it.",
                                 0.25f, 3.0f, 0.05f,
-                                &ReiPan_OverShoulderSettings::sensitivity, "%.2fx"));
+                                &ReiPan_OverShoulderSettings::sensitivity, "%.2fx",
+                                CameraOn));
     rows.push_back(CameraSlider("Smoothing", "How far the camera lags her movement.",
                                 0.0f, 0.8f, 0.05f,
                                 &ReiPan_OverShoulderSettings::smoothing, "%.2f"));
@@ -2286,6 +2430,7 @@ Page CameraPage()
                    ReiPan_OverShoulderSettings d;
                    ReiPan_OverShoulderDefaults(&d);
                    d.enabled = 1;
+                   d.first_person = CameraSettings().first_person;
                    ReiPan_OverShoulderSetSettings(&d);
                }),
         CameraOn));
@@ -2812,8 +2957,9 @@ void HandleKey(Rml::Event &event)
     }
     if (g_opt.capture.active)
     {
-        /* The keyboard and the pad go to the capture (TakeEvent), so what
-         * reaches here is a right click's Escape. */
+        /* The keyboard, the pad and, for a keyboard cell, the mouse go to the
+         * capture (TakeEvent), so what reaches here is a right click's Escape
+         * where a controller's input is wanted. */
         if (key == Rml::Input::KI_ESCAPE)
         {
             CancelCapture();
@@ -2891,22 +3037,6 @@ Row *RowAt(Rml::Element *element, RowRef *ref_out)
         }
     }
     return nullptr;
-}
-
-bool HasAncestorClass(Rml::Element *element, const char *name, Rml::Element **found)
-{
-    for (; element != nullptr; element = element->GetParentNode())
-    {
-        if (element->IsClassSet(name))
-        {
-            if (found != nullptr)
-            {
-                *found = element;
-            }
-            return true;
-        }
-    }
-    return false;
 }
 
 void DragTo(Row &row, float mouse_x)

@@ -82,6 +82,24 @@ the automatic choice. If one starts but misbehaves, set `backend = auto` under
 `[render]` in `reipan.ini`, or start ReiPan once with `SDL_GPU_DRIVER` set to
 `direct3d12`, `vulkan` or `metal`.
 
+## Camera and controls
+
+**Options → Camera → Camera view** chooses how the rooms are seen: the game's own
+**Fixed** cameras, **Over the shoulder**, or **First person**. In first person the left
+stick (WASD) steps and the right stick or the mouse looks around; R3 looks
+straight ahead again. The view stays on through doors. Events, the Camera Obscura
+and ladders keep their own cameras, and the view comes back after them.
+
+The mouse works the Camera Obscura: the right button raises it (held or toggled),
+the left takes the photo, the middle one fires the lens and the wheel changes the
+film. **Options → Bindings** takes keys, any of the five mouse buttons and the wheel; a
+button bound there does what it is bound to in place of its camera action. The menus take
+WASD beside the arrow keys. During play the cursor hides after three seconds without
+moving.
+
+**Fast movement**, in the debug overlay (F1) under Assists, walks and runs four times as
+fast. It is not saved.
+
 ## Gyro aiming
 
 While the Camera Obscura is raised, a controller with a gyro (DualShock 4,

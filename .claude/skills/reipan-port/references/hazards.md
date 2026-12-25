@@ -1130,3 +1130,19 @@ Add an entry whenever something burns time and could again. Keep each one: sympt
   cursor is elsewhere, so SDL sees WM_MOUSELEAVE and re-reads GetCursorPos. Exact positions take
   `build.py --mouse` (game coordinates); posted messages prove right click, keys and the wheel. A scripted
   run ignores the host's mouse and keys (`script_active`); use `--user-dir` so it leaves the player's saves alone.
+- **Hiding the player's model** (2026-12-24): her body and accessories are drawn by `PlyrMdlDraw` (from
+  MapPutDraw), not by MapDrawChars, which only draws her shadow. A camera inside her has to be guarded in
+  `PlyrMdlDraw`; `ReiPan_OverShoulderHidePlayer` was asked only in MapDrawChars and hid nothing.
+- **A stop still walks** (2026-12-24): flags2 bits 0..1 go to 0 a tick after the stick is let go, but the stop's
+  motion (anime 7 / 8) moves her for some ten ticks more, with one tick of no move in between. Anything that
+  turns the walk's move (`move_rot`) has to last until move_last and move_old are both 0, or every sidestep
+  ends in steps forward.
+- **A new kind of input source** (2026-12-24): `ReiPan_InputSourceFromString` is not enough. `SplitSources` in
+  reipan_config.cpp finds the sources of a line by its own list of prefixes, and one missing there is saved but
+  dropped, without a warning when another source on the line parses, at the next start.
+- **The grey screen of `REIPAN_WARP=chapter=1`** (2026-12-24): once Hour 1's title card goes, the fixed cameras
+  show plain grey at that spot. HEAD 106674b does the same; use chapter=2 or chapter=0 to look at them.
+- **RmlUi screens and the mouse in a scripted run** (2026-12-24): with REIPAN_AUTOPAD the game ignores the host's
+  pad and keys but the RmlUi screens do not, so WM_KEYDOWN / WM_xBUTTONDOWN posted to the window drive them;
+  without it they drive the game too. PrintWindow(hwnd, dc, 3) takes the picture with the screens in it, which
+  REIPAN_SHOT_DIR's shots (taken before the debug UI) do not promise.

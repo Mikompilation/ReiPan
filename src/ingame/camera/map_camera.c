@@ -243,6 +243,7 @@ int CameraMain(void)
 
     if (QuakeCameraCtrl.RequestFlg != 0)
         QuakeCameraMain();
+    ReiPan_OverShoulderEndFrame();  // PC
 
     FinderInOverRapCtrl();
     return 0;

@@ -124,7 +124,8 @@ menu and difficulty select are in the shots before that; since 2026-10-15 START 
    the queue from a walking run before more frontier picks.)
    **Rei walks (2026-10-16, `album/prg/scr_play.c`).** The scheduled run claimed effect_oth.c from the frontier, then
    re-assessed with a walking pad instead (sdk/libpad.cpp's REIPAN_AUTOPAD gained `<read>:<BUTTON>*<reads>` holds and
-   LSUP / LSDOWN / LSLEFT / LSRIGHT stick pushes; settings.smoke_pad now ends `3000:LSUP*240`). Rei turned to the stick
+   LSUP / LSDOWN / LSLEFT / LSRIGHT stick pushes, and since 2026-12-24 RSUP / RSDOWN / RSLEFT / RSRIGHT for the
+   right stick; settings.smoke_pad now ends `3000:LSUP*240`). Rei turned to the stick
    but never moved: a probe in PlyrMotMoveGet showed anime 6 (walk) and flags2 2 requested while the bone motion sat on
    motion 0, frame 61 -- the anime-code player (ScrPlayStart / ScrPlayStep / GetLength) was a stub, so no motion ever
    started and the root move (CharModel::GetRootMove) stayed 0. With it written, --run 170 shows Rei walking forward and

@@ -6,6 +6,7 @@
  *  1/28 of FF1's (Rei stands about 27 tall), a 30 Hz tick instead of 60,
  *  the GRA3D camera instead of FF1's, and the game's own camera-relative
  *  walking given this camera's heading instead of a movement replacement.
+ *  The first-person view is MioPan's (ingame/camera/first_person_camera.c).
  * ======================================================================== */
 
 #include "reipan/gameplay/reipan_over_shoulder.h"
@@ -13,6 +14,7 @@
 #include "graphics/graph3d/gra3d.h"             // gra3dGetCamera, gra3dcamSet*, gra3dApplyCamera
 #include "ingame/ingame_wrk.h"                  // ingame_wrk.plyr_wrk
 #include "ingame/plyr/player.h"                 // PLYR_WRK, PLYR_MODE_*, PLYR_FLG_*
+#include "ingame/plyr/plyr_sub.h"               // PlyrGetJointPos: the eye
 #include "ingame/plyr/unit_ctl.h"               // GetStickRaw
 #include "ingame/story_door.h"                   // MapDoorModeIsOpen: the door shot
 #include "ingame/story_menu.h"                   // IsLockTblOn
@@ -127,6 +129,30 @@ constexpr float kLookDistance = 40.0f;
 
 constexpr unsigned short kPadR3 = 0x0400;   // FF2-internal bit (sdk/libpad.cpp)
 
+/* The first-person view.  Its pitch limit is the viewfinder's, so the hand-over
+ * never has to clamp; the stick is slower than the orbit's and squared, so a
+ * small push gives a fine turn. */
+constexpr float kEyePitchDeg = 60.0f;
+constexpr float kEyeStickYawDeg = 5.0f;
+constexpr float kEyeStickPitchDeg = 3.0f;
+
+/* The eye follows her head's height at this rate, which keeps a trace of the
+ * step without the bob, and falls back to the default when the model has no
+ * pose to read. */
+constexpr float kEyeHeightEase = 0.2f;
+constexpr float kEyeHeightDefault = -24.0f;
+constexpr float kEyeHeightMin = -40.0f;
+constexpr float kEyeHeightMax = -5.0f;
+
+/* A door puts her on its mark in one tick, and a locked one puts her back; the
+ * view is carried over instead, with this much of the way left each tick. */
+constexpr float kDoorEase = 0.8f;
+constexpr float kDoorCarryMax = 40.0f;
+
+/* Lowering the Camera Obscura blends the last of the way to the eye; any shot
+ * further off than this is a cut. */
+constexpr float kEyeBlendMaxDist = 6.0f;
+
 /* ---- state --------------------------------------------------------------- */
 
 ReiPan_OverShoulderSettings g_set;
@@ -187,6 +213,20 @@ int   g_resume_valid = 0;
 float g_resume_pos[3];
 float g_resume_facing = 0.0f;
 
+/* The first-person view: her eye's height over her feet (Y grows down), where
+ * the viewfinder last looked, and what is left of a door's move. */
+float g_eye_h = kEyeHeightDefault;
+u_int g_finder_tick = 0;
+float g_finder_pitch = 0.0f;
+int   g_door_prev = 0;
+float g_carry_pos[3];
+float g_carry_yaw = 0.0f;
+float g_eye_last_pos[3];
+float g_eye_last_yaw = 0.0f;
+
+/* Where the camera stood when CameraMain() was done, any quake included. */
+float g_end_pos[3];
+
 ReiPan_OverShoulderDebug g_debug;
 
 float Clamp(float v, float lo, float hi)
@@ -241,9 +281,29 @@ PLYR_WRK *Player()
     return ingame_wrk.plyr_wrk;
 }
 
+bool FirstPerson()
+{
+    return g_set.enabled && g_set.first_person;
+}
+
+float PitchMin()
+{
+    return Deg(FirstPerson() ? -kEyePitchDeg : kPitchMinDeg);
+}
+
+float PitchMax()
+{
+    return Deg(FirstPerson() ? kEyePitchDeg : kPitchMaxDeg);
+}
+
+float ViewFov()
+{
+    return Deg(FirstPerson() ? g_set.first_person_fov : g_set.fov_deg);
+}
+
 void ClampPitch()
 {
-    g_pitch = Clamp(g_pitch, Deg(kPitchMinDeg), Deg(kPitchMaxDeg));
+    g_pitch = Clamp(g_pitch, PitchMin(), PitchMax());
 }
 
 /* ---- ownership ----------------------------------------------------------- */
@@ -424,8 +484,127 @@ void Activate()
     }
 }
 
+/* ---- the first-person view ------------------------------------------------ */
+
+/* Where PlyrFinderModeStart() puts the viewfinder's eye: between two joints of
+ * her head, a little lower or higher by character. */
+float EyeHeight(const PLYR_WRK *plyr)
+{
+    static const float kOffset[3] = {0.0f, -1.5f, 1.2f};
+    const u_char       no = PlyrGetCurNo();
+    sceVu0FVECTOR      a;
+    sceVu0FVECTOR      b;
+
+    PlyrGetJointPos(0x10, a, nullptr);
+    PlyrGetJointPos(4, b, nullptr);
+    const float h = (a[1] + b[1]) * 0.5f - plyr->pos[1] + kOffset[no < 3 ? no : 0];
+    return h > kEyeHeightMin && h < kEyeHeightMax ? h : kEyeHeightDefault;
+}
+
+void ActivateFirstPerson()
+{
+    PLYR_WRK *plyr = Player();
+    float     eye[3];
+
+    if (GetSysWrk()->count - g_finder_tick <= 1u)
+    {
+        g_pitch = g_finder_pitch;
+    }
+    else if (!CanResume(plyr))
+    {
+        g_pitch = 0.0f;
+        g_guide_ticks = 0;
+    }
+    g_yaw = plyr->rot[1];
+    ClampPitch();
+    g_eye_h = EyeHeight(plyr);
+    g_pivot_owner = plyr;
+    g_door_prev = plyr->mode == PLYR_MODE_DOOR;
+    g_carry_yaw = 0.0f;
+    g_recenter = 0;
+    g_blend = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        g_carry_pos[i] = 0.0f;
+        eye[i] = plyr->pos[i] + (i == 1 ? g_eye_h : 0.0f);
+    }
+    if (g_last_valid && Dist(g_last_p, eye) < kEyeBlendMaxDist)
+    {
+        g_blend = kBlendTicks;
+        memcpy(g_blend_p, g_last_p, sizeof(g_blend_p));
+        memcpy(g_blend_i, g_last_i, sizeof(g_blend_i));
+    }
+}
+
+/* Follows her body where something other than the look turns it: a door, a
+ * script, the Camera Obscura going up. */
+void FollowBody(const PLYR_WRK *plyr)
+{
+    const int door = plyr->mode == PLYR_MODE_DOOR;
+
+    g_yaw = plyr->rot[1];
+    if ((plyr->flags & PLYR_FLG_400000) != 0)
+    {
+        g_pitch = plyr->finder_pitch;
+        ClampPitch();
+    }
+    if (door)
+    {
+        /* Her hands are the door's: nothing turns the view, but the mouse is
+         * kept, or the pointer would appear while it opens. */
+        ReiPan_GameMouseRequestLook();
+        g_pitch *= kDoorEase;
+    }
+
+    if (g_was_active && door != g_door_prev &&
+        Dist(g_eye_last_pos, plyr->pos) < kDoorCarryMax)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            g_carry_pos[i] = g_eye_last_pos[i] - plyr->pos[i];
+        }
+        g_carry_yaw = Wrap(g_eye_last_yaw - g_yaw);
+    }
+    g_door_prev = door;
+
+    for (int i = 0; i < 3; i++)
+    {
+        g_carry_pos[i] *= kDoorEase;
+        g_eye_last_pos[i] = plyr->pos[i] + g_carry_pos[i];
+    }
+    g_carry_yaw *= kDoorEase;
+    g_eye_last_yaw = Wrap(g_yaw + g_carry_yaw);
+}
+
+void BuildFirstPerson(float out_p[3], float out_i[3])
+{
+    const PLYR_WRK *plyr = Player();
+
+    g_eye_h += (EyeHeight(plyr) - g_eye_h) * kEyeHeightEase;
+
+    const float cp = cosf(g_pitch);
+    const float forward[3] = {sinf(g_eye_last_yaw) * cp, -sinf(g_pitch),
+                              cosf(g_eye_last_yaw) * cp};
+    for (int i = 0; i < 3; i++)
+    {
+        out_p[i] = g_eye_last_pos[i] + (i == 1 ? g_eye_h : 0.0f);
+        out_i[i] = out_p[i] + forward[i] * kLookDistance;
+    }
+
+    g_debug.boom = 0.0f;
+    g_debug.allowed = 0.0f;
+    g_debug.requested = 0.0f;
+    g_debug.pieces = 0;
+    g_debug.pieces_tested = 0;
+    g_debug.triangles_tested = 0;
+    g_debug.hit = 0;
+}
+
 int UpdateLook()
 {
+    const bool eyes = FirstPerson();
+    const float yaw_speed = Deg(eyes ? kEyeStickYawDeg : kStickYawDeg);
+    const float pitch_speed = Deg(eyes ? kEyeStickPitchDeg : kStickPitchDeg);
     u_char x = 0x80;
     u_char y = 0x80;
     int    moved = 0;
@@ -440,13 +619,18 @@ int UpdateLook()
         GetStickRaw(4, &x, &y);
     }
 
-    const float yaw_in = StickAxis(x);
-    float       pitch_in = StickAxis(y);
+    float     yaw_in = StickAxis(x);
+    float     pitch_in = StickAxis(y);
+    if (eyes)
+    {
+        yaw_in *= fabsf(yaw_in);
+        pitch_in *= fabsf(pitch_in);
+    }
     const int   invert = (GetOptionWrk()->now.b09 == 1) != (g_set.invert_y != 0);
 
     if (yaw_in != 0.0f)
     {
-        g_yaw += yaw_in * Deg(kStickYawDeg) * g_set.sensitivity;
+        g_yaw += yaw_in * yaw_speed * g_set.sensitivity;
         moved = 1;
     }
     if (pitch_in != 0.0f)
@@ -458,7 +642,7 @@ int UpdateLook()
         {
             pitch_in = -pitch_in;
         }
-        g_pitch += pitch_in * Deg(kStickPitchDeg) * g_set.sensitivity;
+        g_pitch += pitch_in * pitch_speed * g_set.sensitivity;
         moved = 1;
     }
 
@@ -540,6 +724,10 @@ void StartGuide(const float target[3])
 {
     float from[3];
     TargetPivot(from);
+    if (FirstPerson())
+    {
+        from[1] = Player()->pos[1] + g_eye_h;
+    }
     const float dx = target[0] - from[0];
     const float dy = target[1] - from[1];
     const float dz = target[2] - from[2];
@@ -550,8 +738,8 @@ void StartGuide(const float target[3])
     }
     /* Positive pitch looks up, and Y grows down. */
     const float yaw = atan2f(dx, dz);
-    const float pitch = Clamp(atan2f(-dy, horiz), Deg(kPitchMinDeg), Deg(kPitchMaxDeg));
-    const float fov = Deg(g_set.fov_deg);
+    const float pitch = Clamp(atan2f(-dy, horiz), PitchMin(), PitchMax());
+    const float fov = ViewFov();
     if (fabsf(Wrap(yaw - g_yaw)) < fov * kGuideVisibleYaw &&
         fabsf(pitch - g_pitch) < fov * kGuideVisiblePitch)
     {
@@ -780,6 +968,7 @@ extern "C" {
 void ReiPan_OverShoulderDefaults(ReiPan_OverShoulderSettings *out)
 {
     out->enabled = 0;
+    out->first_person = 0;
     out->side_left = 0;
     out->collision = 1;
     out->auto_follow = 1;
@@ -789,6 +978,7 @@ void ReiPan_OverShoulderDefaults(ReiPan_OverShoulderSettings *out)
     out->height = 26.0f;
     out->side = 3.5f;
     out->fov_deg = 60.0f;
+    out->first_person_fov = 60.0f;
     out->sensitivity = 1.0f;
     out->smoothing = 0.3f;
 }
@@ -804,6 +994,7 @@ void ReiPan_OverShoulderSetSettings(const ReiPan_OverShoulderSettings *in)
     EnsureSettings();
     ReiPan_OverShoulderSettings s = *in;
     s.enabled = s.enabled ? 1 : 0;
+    s.first_person = s.first_person ? 1 : 0;
     s.side_left = s.side_left ? 1 : 0;
     s.collision = s.collision ? 1 : 0;
     s.auto_follow = s.auto_follow ? 1 : 0;
@@ -816,10 +1007,22 @@ void ReiPan_OverShoulderSetSettings(const ReiPan_OverShoulderSettings *in)
     s.height = Clamp(isfinite(s.height) ? s.height : 26.0f, 10.0f, 32.0f);
     s.side = Clamp(isfinite(s.side) ? s.side : 3.5f, 0.0f, 12.0f);
     s.fov_deg = Clamp(isfinite(s.fov_deg) ? s.fov_deg : 60.0f, 35.0f, 80.0f);
+    s.first_person_fov =
+        Clamp(isfinite(s.first_person_fov) ? s.first_person_fov : 60.0f, 45.0f, 90.0f);
     s.sensitivity =
         Clamp(isfinite(s.sensitivity) ? s.sensitivity : 1.0f, 0.25f, 3.0f);
     s.smoothing = Clamp(isfinite(s.smoothing) ? s.smoothing : 0.3f, 0.0f, 0.8f);
     ReiPan_OverShoulderSetEnabled(s.enabled);
+    if (s.first_person != g_set.first_person)
+    {
+        /* The other view starts afresh, not from this one's angle. */
+        g_active = 0;
+        g_was_active = 0;
+        g_resume_valid = 0;
+        g_guide_ticks = 0;
+        g_hide_model = 0;
+        g_blend_hide = 0;
+    }
     g_set = s;
 }
 
@@ -856,7 +1059,7 @@ void ReiPan_OverShoulderBeginFrame(void)
 
     /* The scenery drawn last frame is what the camera collides with now. */
     ReiPan_OtsGeomNextFrame();
-    ReiPan_OtsGeomSetEnabled(g_set.enabled && g_set.collision);
+    ReiPan_OtsGeomSetEnabled(g_set.enabled && g_set.collision && !g_set.first_person);
 
     GRA3DCAMERA *cam = gra3dGetCamera();
 
@@ -922,10 +1125,17 @@ void ReiPan_OverShoulderCameraCtrl(void)
      * a place where it does not take over can be told apart from the rest. */
     if (g_set.enabled && g_game_camera != g_logged_camera)
     {
-        ReiPan_LogPrintf("[camera] over-the-shoulder: the game's camera is now the %s%s\n",
+        ReiPan_LogPrintf("[camera] %s: the game's camera is now the %s%s\n",
+                         g_set.first_person ? "first person" : "over-the-shoulder",
                          ReiPan_OverShoulderCameraName(g_game_camera),
                          g_game_camera == REIPAN_OTS_CAM_MAP ? " (replaced)" : "");
         g_logged_camera = g_game_camera;
+    }
+
+    if (g_game_camera == REIPAN_OTS_CAM_FINDER && plyr != nullptr)
+    {
+        g_finder_tick = g_ctrl_tick;
+        g_finder_pitch = plyr->finder_pitch;
     }
 
     if (PlayerInHand(plyr))
@@ -946,9 +1156,13 @@ void ReiPan_OverShoulderCameraCtrl(void)
     /* A door keeps its event camera on after its anime, until she has walked
      * out of the door's rectangle (MapDoorModeAft).  That is no scare: once
      * she can walk it is replaced at once, in any Scare camera setting, and
-     * nothing turns towards the door. */
-    const int door_shot = g_game_camera == REIPAN_OTS_CAM_EVENT && MapDoorModeIsOpen() &&
-                          PlayerInHand(plyr);
+     * nothing turns towards the door.  The first-person view goes through the
+     * door with her instead, a locked one included; past the opening, an event
+     * that takes the controls still has its shot. */
+    const int through_door = FirstPerson() && MapDoorIdGet() >= 0 &&
+                             MapDoorModeGet() != MAP_DOOR_MODE_AFT;
+    const int door_shot = g_game_camera == REIPAN_OTS_CAM_EVENT &&
+                          (through_door || (MapDoorModeIsOpen() && PlayerInHand(plyr)));
     if (door_shot)
     {
         g_guide_pending = 0;
@@ -966,7 +1180,14 @@ void ReiPan_OverShoulderCameraCtrl(void)
 
     if (!g_was_active || g_pivot_owner != plyr)
     {
-        Activate();
+        if (FirstPerson())
+        {
+            ActivateFirstPerson();
+        }
+        else
+        {
+            Activate();
+        }
     }
     g_active = 1;
 
@@ -981,7 +1202,13 @@ void ReiPan_OverShoulderCameraCtrl(void)
         g_guide_pending = 0;
     }
 
-    if (PlayerInOrdinaryControl(plyr))
+    if (FirstPerson())
+    {
+        /* The look itself is ReiPan_FirstPersonLook(), before she moves, so
+         * her body, the torch and the view turn in the same tick. */
+        FollowBody(plyr);
+    }
+    else if (PlayerInOrdinaryControl(plyr))
     {
         const int looked = UpdateLook();
         UpdateRecenter(plyr);
@@ -1000,7 +1227,14 @@ void ReiPan_OverShoulderCameraCtrl(void)
 
     float p[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float t[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    BuildCamera(p, t);
+    if (FirstPerson())
+    {
+        BuildFirstPerson(p, t);
+    }
+    else
+    {
+        BuildCamera(p, t);
+    }
     ApplyBlend(p, t);
 
     /* The sound listener's velocity is taken from the camera's last
@@ -1010,7 +1244,7 @@ void ReiPan_OverShoulderCameraCtrl(void)
     memcpy(cam->vPositionOld, old, sizeof(old));
     gra3dcamSetTarget(t, 1);
     gra3dcamSetRoll(0.0f);
-    gra3dcamSetFov(Deg(g_set.fov_deg));
+    gra3dcamSetFov(ViewFov());
     gra3dApplyCamera(nullptr, 1, 1);
 
     RememberOrbit(plyr);
@@ -1020,6 +1254,11 @@ void ReiPan_OverShoulderCameraCtrl(void)
     g_debug.active = 1;
     g_debug.yaw_deg = g_yaw * 180.0f / kPi;
     g_debug.pitch_deg = g_pitch * 180.0f / kPi;
+}
+
+void ReiPan_OverShoulderEndFrame(void)
+{
+    memcpy(g_end_pos, gra3dGetCamera()->matCoord[3], sizeof(g_end_pos));
 }
 
 int ReiPan_OverShoulderActive(void)
@@ -1059,12 +1298,56 @@ void ReiPan_OverShoulderFinderStart(float *facing, float *pitch)
     }
     *facing = g_yaw;
     /* The viewfinder's own range is -60..60 degrees. */
-    *pitch = Clamp(g_pitch, Deg(-45.0f), Deg(45.0f));
+    const float limit = Deg(FirstPerson() ? kEyePitchDeg : 45.0f);
+    *pitch = Clamp(g_pitch, -limit, limit);
 }
 
+/* A cutscene draws her through the same calls without CameraMain() running, so
+ * g_active alone may be stale: the camera also has to be where it was left. */
 int ReiPan_OverShoulderHidePlayer(void)
 {
-    return g_active && (g_hide_model || g_blend_hide);
+    return g_active && memcmp(g_end_pos, gra3dGetCamera()->matCoord[3], sizeof(g_end_pos)) == 0 && (FirstPerson() || g_hide_model || g_blend_hide);
+}
+
+int ReiPan_FirstPersonWalks(void)
+{
+    return FirstPerson() && ReiPan_OverShoulderOwnsMovement();
+}
+
+void ReiPan_FirstPersonLook(int stick_held)
+{
+    PLYR_WRK *plyr = Player();
+
+    g_yaw = plyr->rot[1];
+    if (!IsLockTblOn(3) && !IsLockTblOn(4))
+    {
+        const int looked = UpdateLook();
+        if (!IsPadLocked(0) && (pad_wrk[0].trg & kPadR3) != 0)
+        {
+            g_recenter = 1;
+        }
+        if (g_recenter)
+        {
+            g_pitch -= g_pitch * kRecenterRate;
+            g_recenter = fabsf(g_pitch) > Deg(0.5f);
+        }
+        UpdateGuide(looked);
+        plyr->rot[1] = g_yaw;
+    }
+
+    /* Should an event's shot cut in, the held stick keeps this heading. */
+    UpdateMoveReference(g_yaw, stick_held);
+}
+
+int ReiPan_FirstPersonView(float *pitch, float *yaw)
+{
+    if (!FirstPerson() || !ReiPan_OverShoulderHidePlayer())
+    {
+        return 0;
+    }
+    *pitch = g_pitch;
+    *yaw = Player()->rot[1];
+    return 1;
 }
 
 void ReiPan_OverShoulderGetDebug(ReiPan_OverShoulderDebug *out)

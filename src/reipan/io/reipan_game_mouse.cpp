@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
 
 #include <math.h>
@@ -31,6 +32,9 @@ constexpr float kRadPerPixel = 0.0035f;
  * films, not a dozen over the next half second. */
 constexpr int kWheelQueueMax = 3;
 
+/* How long the free pointer may sit still before it is hidden. */
+constexpr Uint64 kCursorIdleMs = 3000;
+
 ReiPan_GameMouseSettings g_set;
 bool                     g_set_init = false;
 
@@ -41,6 +45,10 @@ int   g_pending_release[REIPAN_MOUSE_SRC_COUNT];
 int   g_wheel_up;
 int   g_wheel_down;
 float g_wheel_travel;
+/* The wheel again, for the bindings: up, down, left, right, sideways included. */
+int   g_notch_queue[4];
+float g_notch_travel_x;
+Uint64 g_last_activity;         /* 0: not touched yet, so long idle */
 float g_move_x;
 float g_move_y;
 SDL_WindowID g_window_id;
@@ -50,6 +58,7 @@ int   g_focused = 1;
 int   g_pressed[REIPAN_MOUSE_SRC_COUNT];
 int   g_released[REIPAN_MOUSE_SRC_COUNT];
 int   g_held[REIPAN_MOUSE_SRC_COUNT];
+int   g_notch[4];
 float g_look_x;
 float g_look_y;
 int   g_available;
@@ -78,6 +87,52 @@ int SourceOfButton(Uint8 button)
     case SDL_BUTTON_X2:     return REIPAN_MOUSE_SRC_X2;
     default:                return REIPAN_MOUSE_SRC_NONE;
     }
+}
+
+/* The source, as Options > Bindings names it, is one of the game's buttons. */
+int BoundToGame(int src)
+{
+    switch (src)
+    {
+    case REIPAN_MOUSE_SRC_LEFT:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_BUTTON, SDL_BUTTON_LEFT);
+    case REIPAN_MOUSE_SRC_RIGHT:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_BUTTON, SDL_BUTTON_RIGHT);
+    case REIPAN_MOUSE_SRC_MIDDLE:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_BUTTON, SDL_BUTTON_MIDDLE);
+    case REIPAN_MOUSE_SRC_X1:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_BUTTON, SDL_BUTTON_X1);
+    case REIPAN_MOUSE_SRC_X2:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_BUTTON, SDL_BUTTON_X2);
+    case REIPAN_MOUSE_SRC_WHEEL_UP:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_WHEEL, REIPAN_WHEEL_UP);
+    case REIPAN_MOUSE_SRC_WHEEL_DOWN:
+        return ReiPan_InputSourceBound(REIPAN_SRC_MOUSE_WHEEL, REIPAN_WHEEL_DOWN);
+    default:
+        return 0;
+    }
+}
+
+void NoteActivity()
+{
+    g_last_activity = SDL_GetTicks();
+    if (g_last_activity == 0)
+    {
+        g_last_activity = 1;
+    }
+}
+
+void BankNotch(int dir)
+{
+    int &queue = g_notch_queue[dir - REIPAN_WHEEL_UP];
+    queue = queue < kWheelQueueMax ? queue + 1 : queue;
+}
+
+void ClearNotches()
+{
+    memset(g_notch_queue, 0, sizeof(g_notch_queue));
+    memset(g_notch, 0, sizeof(g_notch));
+    g_notch_travel_x = 0.0f;
 }
 
 /* Play may take the mouse: no menu has claimed it, the overlay is not using
@@ -238,8 +293,24 @@ void ReiPan_GameMousePoll(void)
         g_wheel_down--;
     }
 
+    /* For the bindings a notch is down for one read and up for the next, so two
+     * in a row are two presses rather than one long one. */
+    for (int i = 0; i < 4; i++)
+    {
+        if (g_notch[i] == 0 && g_notch_queue[i] > 0)
+        {
+            g_notch_queue[i]--;
+            g_notch[i] = 1;
+        }
+        else
+        {
+            g_notch[i] = 0;
+        }
+    }
+
     if (!g_available)
     {
+        ClearNotches();
         memset(g_pressed, 0, sizeof(g_pressed));
         memset(g_released, 0, sizeof(g_released));
         memset(g_held, 0, sizeof(g_held));
@@ -276,6 +347,27 @@ int ReiPan_GameMouseAvailable(void)
     return g_available;
 }
 
+int ReiPan_GameMouseButtonDown(int button)
+{
+    const int src = SourceOfButton((Uint8)button);
+    return src != REIPAN_MOUSE_SRC_NONE && (g_held[src] || g_pressed[src]);
+}
+
+int ReiPan_GameMouseWheelNotch(int dir)
+{
+    return dir >= REIPAN_WHEEL_UP && dir <= REIPAN_WHEEL_RIGHT &&
+           g_notch[dir - REIPAN_WHEEL_UP];
+}
+
+int ReiPan_GameMouseCursorIdle(void)
+{
+    if (g_captured)
+    {
+        return 0;
+    }
+    return g_last_activity == 0 || SDL_GetTicks() - g_last_activity >= kCursorIdleMs;
+}
+
 int ReiPan_GameMousePressed(int act)
 {
     EnsureSettings();
@@ -284,7 +376,7 @@ int ReiPan_GameMousePressed(int act)
         return 0;
     }
     const int src = g_set.bind[act];
-    return src != REIPAN_MOUSE_SRC_NONE && g_pressed[src];
+    return src != REIPAN_MOUSE_SRC_NONE && g_pressed[src] && !BoundToGame(src);
 }
 
 int ReiPan_GameMouseHeld(int act)
@@ -295,7 +387,7 @@ int ReiPan_GameMouseHeld(int act)
         return 0;
     }
     const int src = g_set.bind[act];
-    return src != REIPAN_MOUSE_SRC_NONE && g_held[src];
+    return src != REIPAN_MOUSE_SRC_NONE && g_held[src] && !BoundToGame(src);
 }
 
 int ReiPan_GameMouseReleased(int act)
@@ -306,7 +398,7 @@ int ReiPan_GameMouseReleased(int act)
         return 0;
     }
     const int src = g_set.bind[act];
-    return src != REIPAN_MOUSE_SRC_NONE && g_released[src];
+    return src != REIPAN_MOUSE_SRC_NONE && g_released[src] && !BoundToGame(src);
 }
 
 }
@@ -325,6 +417,11 @@ void ReiPan_GameMouseEvent(const SDL_Event *event, int free_pointer)
             return;
         }
         g_window_id = event->motion.windowID;
+        /* Motion of no length is SDL putting the pointer back after a capture. */
+        if (event->motion.xrel != 0.0f || event->motion.yrel != 0.0f)
+        {
+            NoteActivity();
+        }
         if (g_captured)
         {
             g_move_x += event->motion.xrel;
@@ -340,6 +437,7 @@ void ReiPan_GameMouseEvent(const SDL_Event *event, int free_pointer)
             return;
         }
         g_window_id = event->button.windowID;
+        NoteActivity();
         const int src = SourceOfButton(event->button.button);
         if (src == REIPAN_MOUSE_SRC_NONE)
         {
@@ -365,24 +463,44 @@ void ReiPan_GameMouseEvent(const SDL_Event *event, int free_pointer)
 
     case SDL_EVENT_MOUSE_WHEEL:
     {
-        if (event->wheel.which == SDL_TOUCH_MOUSEID || !PlayMayTake(free_pointer))
+        if (event->wheel.which == SDL_TOUCH_MOUSEID)
+        {
+            return;
+        }
+        NoteActivity();
+        if (!PlayMayTake(free_pointer))
         {
             return;
         }
         g_window_id = event->wheel.windowID;
+        float x = event->wheel.x;
         float y = event->wheel.y;
         if (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
         {
+            x = -x;
             y = -y;
+        }
+        g_notch_travel_x += x;
+        while (g_notch_travel_x >= 1.0f)
+        {
+            BankNotch(REIPAN_WHEEL_RIGHT);
+            g_notch_travel_x -= 1.0f;
+        }
+        while (g_notch_travel_x <= -1.0f)
+        {
+            BankNotch(REIPAN_WHEEL_LEFT);
+            g_notch_travel_x += 1.0f;
         }
         g_wheel_travel += y;
         while (g_wheel_travel >= 1.0f)
         {
+            BankNotch(REIPAN_WHEEL_UP);
             g_wheel_up = g_wheel_up < kWheelQueueMax ? g_wheel_up + 1 : g_wheel_up;
             g_wheel_travel -= 1.0f;
         }
         while (g_wheel_travel <= -1.0f)
         {
+            BankNotch(REIPAN_WHEEL_DOWN);
             g_wheel_down = g_wheel_down < kWheelQueueMax ? g_wheel_down + 1 : g_wheel_down;
             g_wheel_travel += 1.0f;
         }
@@ -407,6 +525,7 @@ void ReiPan_GameMouseEvent(const SDL_Event *event, int free_pointer)
         }
         g_wheel_up = g_wheel_down = 0;
         g_wheel_travel = 0.0f;
+        ClearNotches();
         return;
 
     default:
