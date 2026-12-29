@@ -84,6 +84,10 @@ int   FileLoadIsEnd(int id);                    // 1 when that load is no longer
 int   FileLoadIsEnd2(int file_no, void *adrs);  // same, by file and buffer (not SPU)
 int   AllFileLoadIsEnd(void);                   // 1 when the queue is empty
 
+// PC: between two ticks of a recording or a playback, let the loader finish
+// everything asked for so far (reipan/replay/). Does nothing otherwise.
+void  FileLoadReplayBarrier(void);
+
 // ---- cancel ----------------------------------------------------------------
 FILE_LOAD_ENUM FileLoadCancel(int id, FILE_LOAD_CALLBACK func, void *arg);
 FILE_LOAD_ENUM FileLoadCancel2(int file_no, void *adrs, FILE_LOAD_CALLBACK func, void *arg);

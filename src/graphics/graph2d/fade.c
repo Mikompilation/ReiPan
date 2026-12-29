@@ -14,6 +14,7 @@
  * ======================================================================== */
 #include "graphics/graph2d/fade.h"
 #include "graphics/graph2d/g2d_draw.h"  // DISP_SQAR / SQAR_DAT / CopySqrDToSqr / DispSqrD
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 #include <string.h>                     // memset
 
@@ -45,6 +46,14 @@ void FadeMain(void)
     fade_bg.g = fade_ctrl.g;
     fade_bg.b = fade_ctrl.b;
     fade_bg.alpha = fade_ctrl.alpha;
+    // PC: between two ticks, the fade a part of its step further on
+    if (ReiPan_StepAhead() != 0.0f && (fade_ctrl.fade_state == 1 || fade_ctrl.fade_state == 3))
+    {
+        float a = (float)fade_ctrl.change_alp * ReiPan_StepAhead();
+
+        a = (float)fade_ctrl.alpha + (fade_ctrl.fade_state == 1 ? -a : a);
+        fade_bg.alpha = (u_char)((a < 0.0f) ? 0.0f : (a > 128.0f) ? 128.0f : a);
+    }
     CopySqrDToSqr(&dsq, &fade_bg);
 
     switch (fade_ctrl.fade_state)

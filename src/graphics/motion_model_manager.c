@@ -14,6 +14,7 @@
 #include <string.h>                     // memcpy, memset
 
 #include "graphics/motion/motion.h"     // ModelObject, BmdMotion, ShpMotion, ClothMotion
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // The shape motions' meshes SetMatrix keeps apart (its stack table, 0x400 bytes).
 #define MOTION_MODEL_MESH_MAX 256
@@ -80,17 +81,69 @@ void MotionModelManager::SetMatrix(float *matrix)
                 done[mesh] = 1;
         }
         for (i = 0; i < shp_num; i++)
-            shp_mot[i]->Update();
+        {
+            if (ReiPan_StepMoving())    // PC
+                shp_mot[i]->UpdateBetween();
+            else
+                shp_mot[i]->Update();
+        }
     }
 
     if (cloth_mot != nullptr)
     {
         for (i = 0; i < cloth_num; i++)
-            cloth_mot[i]->Update();
+        {
+            if (ReiPan_StepMoving())    // PC
+                cloth_mot[i]->UpdateBetween();
+            else
+                cloth_mot[i]->Update();
+        }
     }
 
     if (ccs != nullptr)
         ccs->Update();
+}
+
+// PC: not in FF3.
+
+void MotionModelManager::PoseAt(float *matrix, float frame)
+{
+    alignas(16) sceVu0FMATRIX m;
+
+    if (bmd_mot == nullptr)
+        return;
+    memcpy(m, matrix, sizeof(m));
+    sceVu0MulMatrix(m, m, mdl_flip_yz);
+
+    const float was = bmd_mot->frame;
+
+    bmd_mot->frame = frame;
+    bmd_mot->Pose(&m[0][0]);
+    bmd_mot->frame = was;
+    ani_ctrl->CalcBoneCoordinate();
+}
+
+// PC: not in FF3 (mmanage.h).
+
+bool MotionModelManager::MovesBetween() const
+{
+    int i;
+
+    if (bmd_mot != nullptr && (bmd_mot->speed != 0.0f || bmd_mot->set != 0))
+        return true;
+    if (ccs != nullptr && ccs->stop == 0)
+        return true;
+    for (i = 0; shp_mot != nullptr && i < shp_num; i++)
+    {
+        if (shp_mot[i]->playing != 0)
+            return true;
+    }
+    for (i = 0; cloth_mot != nullptr && i < cloth_num; i++)
+    {
+        if (cloth_mot[i] != nullptr && cloth_mot[i]->playing != 0)
+            return true;
+    }
+    return false;
 }
 
 // Bone motion no (below the motion count) from frame: blend != 0 blends
@@ -111,6 +164,7 @@ void MotionModelManager::PlayMotion(int no, int blend, float frame, float speed)
     bmd_mot->SetMotion(no);
     bmd_mot->speed = speed;
     bmd_mot->ResetPose();
+    bmd_mot->set = 1;                   // PC
 }
 
 // FF3 0x00210b48 (vtable +0x10). FF3 tests no only against the count.
@@ -257,7 +311,10 @@ void MotionModelManager::SetFrame(float frame)
     if (shp_mot != nullptr)
     {
         for (i = 0; i < shp_num; i++)
+        {
             shp_mot[i]->SetFrame(frame);
+            shp_mot[i]->set = 1;        // PC
+        }
     }
     if (cloth_mot != nullptr)
     {

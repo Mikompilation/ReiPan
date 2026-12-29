@@ -55,6 +55,7 @@
 #include "ingame/tattoo_event.h"         // TattooEvCameraMain
 #include "system/pad/pad.h"             // pad_wrk
 #include "reipan/gameplay/reipan_over_shoulder.h"   // PC: the over-the-shoulder camera
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees whose file is not settled yet.
@@ -108,6 +109,7 @@ static void MapCamRectangleCameraCtrl(PLYR_WRK *plyr, int DataType, int RectCamF
 static void MapCamUpdateRoomNo(MAP_CAMERA_CTRL *pMcCtrl);
 static void FinderInOverRapCtrl(void);
 static void PlyrApproachCameraCtrl(int RectCamFlg);
+static void PlyrApproachCameraBetween(int RectCamFlg);  // PC
 static void PlyrShoulderCameraSet(float *Position, float *Target);
 static void QuakeCameraInit(void);
 static int  QuakeCameraMain(void);
@@ -207,14 +209,20 @@ int CameraMain(void)
             if (ingame_wrk.plyr_wrk->mode == PLYR_MODE_7 && app_camera.mode != 0)
             {
                 ReiPan_OverShoulderNoteCamera(REIPAN_OTS_CAM_APPROACH);  // PC
-                PlyrApproachCameraCtrl(RectCamFlg);
+                if (ReiPan_StepMoving())        // PC
+                    PlyrApproachCameraBetween(RectCamFlg);
+                else
+                    PlyrApproachCameraCtrl(RectCamFlg);
             }
             else if (TattooEvCameraMain(RectCamFlg) != 0)
             {
                 if (app_camera.mode != 0)
                 {
                     ReiPan_OverShoulderNoteCamera(REIPAN_OTS_CAM_APPROACH);  // PC
-                    PlyrApproachCameraCtrl(RectCamFlg);
+                    if (ReiPan_StepMoving())    // PC
+                        PlyrApproachCameraBetween(RectCamFlg);
+                    else
+                        PlyrApproachCameraCtrl(RectCamFlg);
                 }
                 else
                 {
@@ -241,7 +249,7 @@ int CameraMain(void)
     // before the quake, which shakes whichever camera is on screen.
     ReiPan_OverShoulderCameraCtrl();
 
-    if (QuakeCameraCtrl.RequestFlg != 0)
+    if (QuakeCameraCtrl.RequestFlg != 0 && !ReiPan_StepMoving())     // PC: the latter
         QuakeCameraMain();
     ReiPan_OverShoulderEndFrame();  // PC
 
@@ -969,7 +977,7 @@ void ReqFinderInOverRap(u_short time)
 
 static void FinderInOverRapCtrl(void)
 {
-    if (fior_tm != 0)
+    if (fior_tm != 0 && !ReiPan_StepMoving())   // PC: the latter
     {
         fior_tm--;
         SetEffects(6, 1, (int)ori_fior_tm);
@@ -1224,6 +1232,8 @@ static float PlyrApproachMoveFrames(void)
 // the damage framing and the shots).
 // callcheck: GetPALMode, GetFrameTimeScale (in PlyrApproachMoveFrames)
 
+static int app_camera_ran = -1;         // PC: the flow the last tick ran
+
 static void PlyrApproachCameraCtrl(int RectCamFlg)
 {
     APPROACH_CAMERA *apcm = &app_camera;
@@ -1236,6 +1246,7 @@ static void PlyrApproachCameraCtrl(int RectCamFlg)
     float            step;
     float            d;
 
+    app_camera_ran = apcm->flow;        // PC
     switch (apcm->flow)
     {
     case APPROACH_CAMERA_FLOW_INIT:
@@ -1453,6 +1464,94 @@ static void PlyrApproachCameraCtrl(int RectCamFlg)
 
     default:
         break;
+    }
+}
+
+// PC: not in FF3. The same between two ticks: what it follows and eases goes on by
+// the share. Where the last tick ended one flow and the next starts another, which
+// may be a cut, its shot stays.
+
+static void PlyrApproachCameraBetween(int RectCamFlg)
+{
+    APPROACH_CAMERA *apcm = &app_camera;
+    sceVu0FVECTOR    step_v;
+    float            step = PlyrGaugeTimeStep(GetAlbumSaveDisp());
+
+    if (apcm->flow != app_camera_ran
+        && !(apcm->flow == APPROACH_CAMERA_FLOW_DAMAGE && app_camera_ran == APPROACH_CAMERA_FLOW_DAMAGE_INIT)
+        && !(apcm->flow == APPROACH_CAMERA_FLOW_KEEP && app_camera_ran == APPROACH_CAMERA_FLOW_FINDER_OFF))
+        return;
+
+    // The ghost it frames goes on when it is drawn, after this: here for now.
+    // The death scene has its place only.
+    ENE_WRK      *ene = apcm->pEneWrk;
+    sceVu0FVECTOR was[2];
+    sceVu0FVECTOR shift[2];
+
+    for (int i = 0; ene == nullptr && i < ENE_WRK_MAX; i++)
+    {
+        if (apcm->pEnePos == ene_wrk[i].pos)
+            ene = &ene_wrk[i];
+    }
+
+    if (ene != nullptr)
+    {
+        sceVu0CopyVector(was[0], ene->pos);
+        sceVu0CopyVector(was[1], ene->rot);
+        EneShiftBetween(ene, shift[0], shift[1]);
+        for (int i = 0; i < 3; i++)
+        {
+            ene->pos[i] += shift[0][i];
+            ene->rot[i] += shift[1][i];
+        }
+    }
+
+    switch (apcm->flow)
+    {
+    case APPROACH_CAMERA_FLOW_MOVE:
+        if (step > apcm->cnt)
+            step = apcm->cnt > 0.0f ? apcm->cnt : 0.0f;
+        sceVu0ScaleVector(step_v, apcm->pmv, step);
+        sceVu0AddVector(apcm->npos, apcm->npos, step_v);
+        sceVu0ScaleVector(step_v, apcm->imv, step);
+        sceVu0AddVector(apcm->inpos, apcm->inpos, step_v);
+        gra3dcamSetPosition(apcm->npos);
+        gra3dcamSetTarget(apcm->inpos, 1);
+        gra3dApplyCamera(nullptr, 1, 1);
+        break;
+
+    case APPROACH_CAMERA_FLOW_KEEP:
+    case APPROACH_CAMERA_FLOW_DAMAGE:
+        if (PlyrDamageCameraLost(apcm))
+            break;
+        if (apcm->flow == APPROACH_CAMERA_FLOW_DAMAGE)
+        {
+            if (apcm->cnt <= 0.0f)
+                break;
+            apcm->cnt -= step;
+        }
+        MapCamNormalCameraCtrl(RectCamFlg);
+        sceVu0CopyVector(apcm->mpos, gra3dcamGetPosition());
+        PlyrDamageCameraFollow();
+        break;
+
+    case APPROACH_CAMERA_FLOW_MAP:
+        MapCamNormalCameraCtrl(RectCamFlg);
+        break;
+
+    case APPROACH_CAMERA_FLOW_SHOT:
+        if (DmgCamShotBetween(apcm))
+            PlyrShoulderCameraSet(apcm->PosInitVector, apcm->NeckInitVector);
+        break;
+
+    default:                            // the others stand still
+        break;
+    }
+
+    if (ene != nullptr)
+    {
+        sceVu0CopyVector(ene->pos, was[0]);
+        sceVu0CopyVector(ene->rot, was[1]);
     }
 }
 

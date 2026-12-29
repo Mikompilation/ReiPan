@@ -54,6 +54,7 @@ public:
     void  ResetCloth();                 // FF3 0x00257130: the cloth back to rest, the unit matrix
     void  SetMatrix(sceVu0FMATRIX m);   // FF3 0x002571b0: the world matrix (GetWorldMatrix)
     void  SetFrame(float frame);        // FF3 0x00257238: every motion's frame
+    void  PoseAt(float frame);          // PC: the bones alone, there; the motions stay where they are
 
     /* 0x30 */ sceVu0FMATRIX matrix;    // the world matrix
     /* 0x70 */ short         no;        // the model number in its group (Load)

@@ -12,6 +12,8 @@
 
 #include "../reipan/io/reipan_input.h"
 #include "../reipan/io/reipan_menu_mouse.h"
+#include "../reipan/io/reipan_press_latch.h"
+#include "../reipan/replay/reipan_replay.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,10 @@ static const u_short s_button_bits[REIPAN_PAD_LOGICAL_COUNT] = {
     0x0004, 0x0001, 0x0008, 0x0002,
     0x0800, 0x0100, 0x0200, 0x0400,
 };
+
+// Presses too short for the game's one read a tick, once there are reads
+// between ticks to see them (ReiPan_PadReadPartial).
+static ReiPan_PressLatch s_presses;
 
 // rdata byte each stick axis is written to (left X/Y, right X/Y).
 static const int s_stick_rdata_byte[REIPAN_STICK_COUNT] = { 6, 7, 4, 5 };
@@ -144,7 +150,26 @@ static void PackPressureBytes(u_char *report, u_short buttons, bool scripted)
         const int button = logical[i];
         report[8 + i] = (buttons & s_button_bits[button]) != 0 ? 0
             : (scripted ? 255 : ReiPan_InputButtonPressure(button));
+        // A press the latch gives after the fact: pad.c drops one without force.
+        if (report[8 + i] == 0 && (buttons & s_button_bits[button]) == 0)
+        {
+            report[8 + i] = 255;
+        }
     }
+}
+
+// The buttons down now, as pad bits (1 = down).
+static unsigned int HostButtons(void)
+{
+    unsigned int down = 0;
+    for (int i = 0; i < REIPAN_PAD_LOGICAL_COUNT; i++)
+    {
+        if (ReiPan_InputButtonHeld(i))
+        {
+            down |= s_button_bits[i];
+        }
+    }
+    return down;
 }
 
 extern "C" {
@@ -200,7 +225,7 @@ int scePadGetState(int port, int slot)
     return scePadStateStable;
 }
 
-int scePadRead(int port, int slot, unsigned char *rdata)
+static int ReadHostPad(int port, int slot, unsigned char *rdata)
 {
     u_short raw_buttons;
     int i;
@@ -253,13 +278,11 @@ int scePadRead(int port, int slot, unsigned char *rdata)
         return 1;
     }
 
-    for (i = 0; i < REIPAN_PAD_LOGICAL_COUNT; i++)
+    if (ReiPan_InputIsSuppressed())
     {
-        if (ReiPan_InputButtonHeld(i))
-        {
-            raw_buttons ^= s_button_bits[i];
-        }
+        s_presses.Clear();
     }
+    raw_buttons ^= (u_short)s_presses.Tick(HostButtons());
 
     rdata[2] = (u_char)((raw_buttons >> 8) & 0x00ff);
     rdata[3] = (u_char)(raw_buttons & 0x00ff);
@@ -270,6 +293,47 @@ int scePadRead(int port, int slot, unsigned char *rdata)
     }
 
     PackPressureBytes(rdata, raw_buttons, false);
+    return 1;
+}
+
+int scePadRead(int port, int slot, unsigned char *rdata)
+{
+    const int ok = ReadHostPad(port, slot, rdata);
+
+    if (ok != 0)
+    {
+        ReiPan_ReplayScriptPad(rdata);
+        ReiPan_ReplayValue(REIPAN_REPLAY_PAD, rdata, 32);
+    }
+    return ok;
+}
+
+/* PC: a partial step's look at pad `port` (pad.c PadBeginPartial). The presses
+ * seen are kept for the tick that follows; what comes back is the sticks, in
+ * rdata[4..7] as scePadRead has them. 0 when they are to stay as the last tick
+ * read them: no pad, a script, or a playback, which has no reads in between. */
+int ReiPan_PadReadPartial(int port, unsigned char *rdata)
+{
+    if (port != 0 || rdata == nullptr || AutoPadActive() || ReiPan_ReplayPlaying())
+    {
+        return 0;
+    }
+
+    ReiPan_InputUpdatePartial();
+    if (ReiPan_InputIsSuppressed())
+    {
+        s_presses.Clear();
+    }
+    else
+    {
+        s_presses.Saw(HostButtons());
+    }
+
+    for (int i = 0; i < REIPAN_STICK_COUNT; i++)
+    {
+        rdata[s_stick_rdata_byte[i]] = ReiPan_InputStickValue(i);
+    }
+    ReiPan_ReplayScriptPad(rdata);
     return 1;
 }
 

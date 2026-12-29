@@ -1,0 +1,6 @@
+# For a cutscene (replay.py record --event scene:N): to play, and then nothing,
+# as cross and START skip one.  See walk.txt for the format.
+
+boot  30    100000  cross tap=40
+boot  50    100000  left tap=40
+boot  60    100000  start tap=90

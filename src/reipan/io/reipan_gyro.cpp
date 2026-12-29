@@ -9,6 +9,8 @@
 #include "reipan_gyro.h"
 
 #include "reipan_input.h"
+#include "../os/reipan_step.h"
+#include "../replay/reipan_replay.h"
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
@@ -313,7 +315,10 @@ void ReiPan_GyroRecalibrate(void)
 
 void ReiPan_GyroRequestAim(void)
 {
-    g_request = 1;
+    if (!ReiPan_StepIsPartial())
+    {
+        g_request = 1;
+    }
 }
 
 int ReiPan_GyroLook(float *yaw, float *pitch)
@@ -323,21 +328,28 @@ int ReiPan_GyroLook(float *yaw, float *pitch)
 
     if (g_active && !ReiPan_InputIsSuppressed())
     {
-        x = g_look_yaw * g_set.sensitivity;
-        y = g_look_pitch * g_set.sensitivity;
+        /* In a partial step, the turn so far of what the next poll hands over. */
+        const bool partial = ReiPan_StepIsPartial() != 0;
+        x = partial ? (g_request ? g_motion_yaw : 0.0f) : g_look_yaw;
+        y = partial ? (g_request ? g_motion_pitch : 0.0f) : g_look_pitch;
+        x *= g_set.sensitivity;
+        y *= g_set.sensitivity;
         x = g_set.invert_x ? -x : x;
         y = g_set.invert_y ? -y : y;
     }
 
+    float look[2] = {x, y};
+    ReiPan_ReplayLook(REIPAN_REPLAY_GYRO_LOOK, look);
+
     if (yaw != nullptr)
     {
-        *yaw = x;
+        *yaw = look[0];
     }
     if (pitch != nullptr)
     {
-        *pitch = y;
+        *pitch = look[1];
     }
-    return x != 0.0f || y != 0.0f;
+    return look[0] != 0.0f || look[1] != 0.0f;
 }
 
 void ReiPan_GyroGetStatus(ReiPan_GyroStatus *out)

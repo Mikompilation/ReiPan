@@ -189,6 +189,8 @@ void PlyrCameraLoadRestore(void);                       // FF3 0x0021f268
 void PlyrCameraReset(void);                             // FF3 0x0021f290
 void PlyrCameraEnd(void);                               // FF3 0x0021f2b8
 void PlyrCameraMain(void);                              // FF3 0x0021f2e0
+void PlyrCameraAcsBetween(void);       // PC
+void PlyrCameraMainBetween(void);      // PC: its part of a picture between two ticks (IngameMainBetween)
 // Creates NPC no's model of type (-1: the work's type) when the NPC is
 // active and has none; arg resets the act block. 0 on failure.
 int  PlyrCameraMdlCreate(s_char no, s_char type, int arg);     // FF3 0x0021eeb8

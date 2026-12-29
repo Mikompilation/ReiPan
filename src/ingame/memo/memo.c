@@ -27,6 +27,7 @@ static short memo_notice_last;          /* sbss 0x3735e4 (gp+0xf4) */
 MEMO_NOTICE *memo_notice;               /* sbss 0x3735e8 (gp+0xf8) */
 
 #include "ingame/memo/memo_dat.inc"     // memo_title_msg, memo_dat, memo_page (rodata)
+#include "reipan/os/reipan_step.h"                      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Clears the memo records and the 8-byte block at 0x371158.
@@ -406,17 +407,18 @@ void MEMO_NOTICE::DispCell(MEMO_NOTICE_CELL *cell, int title)
         { 0x2005a545e1312caaULL, 1, 0x48, 0x40, 0x36, 0x15f, 0xb, 0, 0x80, 0, 0 },
     };
     DISP_SPRT ds;
+    float     timer = (float)cell->timer - ReiPan_StepAhead();      // PC: counts on between two ticks
     float     rate = 1.0f;
     int       total;
     int       alpha;
     int       i;
     u_char   *str;
 
-    if (cell->timer < 30) {
-        rate = Vu0Sinf(((float)cell->timer * 1.5707964f) / 30.0f);
-    } else if (cell->timer >= (GetPALMode() ? 0x38 : 0x3d)) {
+    if (timer < 30.0f) {
+        rate = Vu0Sinf((timer * 1.5707964f) / 30.0f);
+    } else if (timer >= (GetPALMode() ? 56.0f : 61.0f)) {
         total = GetPALMode() ? 0x41 : 0x46;
-        rate = Vu0Sinf(((float)(total - cell->timer) * 1.5707964f) / 10.0f);
+        rate = Vu0Sinf((((float)total - timer) * 1.5707964f) / 10.0f);
     }
     alpha = (int)(rate * 128.0f);
 

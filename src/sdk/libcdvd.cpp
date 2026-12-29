@@ -12,6 +12,7 @@
 #include "../reipan/io/reipan_file.h" // host file I/O
 #include "../reipan/io/reipan_paths.h" // the data folder
 #include "../reipan/io/reipan_undub.h" // the Japanese disc's sectors
+#include "../reipan/replay/reipan_replay.h" // ReiPan_ReplayValue
 
 #define REIPAN_CD_FILE_LSN_BASE 0x71000000u
 #define REIPAN_CD_MAX_FILES     64
@@ -144,6 +145,7 @@ int sceCdReadClock(sceCdCLOCK *clock)
     clock->day = DecToBcd((u_char)dt.day);
     clock->month = DecToBcd((u_char)dt.month);
     clock->year = DecToBcd((u_char)year);
+    ReiPan_ReplayValue(REIPAN_REPLAY_RTC, clock, sizeof(*clock));
 
     return 1;
 }

@@ -39,6 +39,7 @@
 #include "ingame/plyr/player.h"                 // PLYR_FLG_000020
 #include "outgame/option.h"                     // GetOptionWrk
 #include "reipan/reipan_memory.h"               // PC: ReiPan_GetHostPointer
+#include "reipan/os/reipan_step.h"              // PC: the pictures between two ticks
 #include "sdk/libgraph.h"                       // SCE_GS_PSMCT32
 #include "system/compress/compress.h"           // CheckPhotoExpandEnd, GetPhotoExpand
 #include "system/os/system.h"                   // GetSysWrk
@@ -444,6 +445,9 @@ void DispPhotoFrame1(float x, float y, int fl, int iPercent)
     {
         u_char a = (u_char)(0x80 - alp2 * 4);
 
+        if (ReiPan_StepAhead() != 0.0f && alp2 < 0x20)      // PC
+            a = (u_char)(128.0f - ((float)alp2 + ReiPan_StepAhead()) * 4.0f);
+
         CopySprDToSpr(&ds, &photo_screen_spr);
         ds.alpha  = a;
         ds.b      = 0x80;
@@ -507,10 +511,14 @@ void DispPhotoFrame1(float x, float y, int fl, int iPercent)
 
     if (fl == 1 && fl_cnt > 0)
     {
-        float s = Vu0Sinf((float)(fl_cnt * 90 / flash_fr) * 3.1415927f / 180.0f);
+        float deg = (float)(fl_cnt * 90 / flash_fr);        // PC: a name for it
+        if (ReiPan_StepAhead() != 0.0f)                     // PC
+            deg = ((float)fl_cnt - ReiPan_StepAhead()) * 90.0f / (float)flash_fr;
+
+        float s = Vu0Sinf(deg * 3.1415927f / 180.0f);
         u_char c = (u_char)(int)(s * 160.0f);
 
-        s = Vu0Sinf((float)(fl_cnt * 90 / flash_fr) * 3.1415927f / 180.0f);
+        s = Vu0Sinf(deg * 3.1415927f / 180.0f);
         SubBlur(1.0f, 1.0f, 180.0f, 320.0f, 112.0f, 1, (u_char)(int)(s * 80.0f), 1);
         SubContrast(0, c, c);
         fl_cnt--;
@@ -617,6 +625,13 @@ int PhotoHintAlpha(int step, int cnt, int max)
         k = cnt;
     else
         k = 0;
+    if (ReiPan_StepAhead() != 0.0f && (step == 0 || step == 2))     // PC: cnt counts down
+    {
+        float f = (float)k + (step == 0 ? ReiPan_StepAhead() : -ReiPan_StepAhead());
+
+        f = (f < 0.0f) ? 0.0f : (f > 50.0f) ? 50.0f : f;
+        return (int)((float)max * f / 50.0f);
+    }
     return max * k / 0x32;
 }
 

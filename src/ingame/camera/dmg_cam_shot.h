@@ -66,6 +66,7 @@ static_assert(offsetof(DMG_CAM_SHOT, tgt) == 0x10, "DMG_CAM_SHOT.tgt");
 static_assert(offsetof(DMG_CAM_SHOT, dat) == 0x20, "DMG_CAM_SHOT.dat");
 
 void DmgCamShotInit(s_char kind, APPROACH_CAMERA *app);    // FF3 0x001374d8: the shots of attacker kind; PosInit / NeckInit from the first (else npos / inpos)
+int  DmgCamShotBetween(APPROACH_CAMERA *app);               // PC: the same shot in a picture between two ticks; 0: it stands still
 int  DmgCamShotMain(APPROACH_CAMERA *app);                  // FF3 0x00137ba0: steps the shot into PosInit / NeckInit; 0: no shot (or the attacker no longer acts)
 
 #endif /* _INGAME_CAMERA_DMG_CAM_SHOT_H */

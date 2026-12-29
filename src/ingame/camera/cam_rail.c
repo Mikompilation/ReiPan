@@ -36,6 +36,7 @@
 #include "system/os/sys_heap.h"         // GetSystemHeapWrkP
 #include "system/pad/pad.h"             // pad_wrk
 #include "system/pad/pad_ctrl.h"        // CheckPadNowPlaySe
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // Callees in unassigned runs (no header yet):
 void WorldToScreenPos(float *pos, float *sx, float *sy);   // FF3 0x00180710: through gra3dGetCamera's matrices
@@ -145,6 +146,7 @@ void CamRailDataFree(void)
 
 static float CamStepTo(float target, float cur, float step)
 {
+    step *= ReiPan_StepMove();          // PC
     if (cur < target)
     {
         cur += step;
@@ -520,11 +522,11 @@ static void CamStancePitchCtrl(float *tgt, float *cam)
 
     if (CheckPadNowPlaySe(0x1000, -1, 0) != 0)              // up
     {
-        cam_stance.pitch += cam_stance.pitch_step;
+        cam_stance.pitch += cam_stance.pitch_step * ReiPan_StepMove(); // PC: StepMove
     }
     if (CheckPadNowPlaySe(0x4000, -1, 0) != 0)              // down
     {
-        cam_stance.pitch -= cam_stance.pitch_step;
+        cam_stance.pitch -= cam_stance.pitch_step * ReiPan_StepMove(); // PC: StepMove
     }
     if (0.0f < cam_stance.pitch)
     {
@@ -567,11 +569,11 @@ void CamStanceMain(void)
 
     if (CheckPadNowPlaySe(0x2000, -1, 0) != 0)              // right
     {
-        cam_stance.yaw += cam_stance.yaw_step;
+        cam_stance.yaw += cam_stance.yaw_step * ReiPan_StepMove();     // PC: StepMove
     }
     if (CheckPadNowPlaySe(0x8000, -1, 0) != 0)              // left
     {
-        cam_stance.yaw -= cam_stance.yaw_step;
+        cam_stance.yaw -= cam_stance.yaw_step * ReiPan_StepMove();     // PC: StepMove
     }
     while (1.0f < cam_stance.yaw)                           /* rdata 0x36bbb4 */
     {
@@ -593,11 +595,14 @@ void CamStanceMain(void)
     {
         diff = -diff;
     }
-    if (cam_stance.cut_dist <= diff)
+    if (!ReiPan_StepMoving())           // PC: the tick has asked for them
     {
-        ApproachCameraCrossFadeSW(1);
+        if (cam_stance.cut_dist <= diff)
+        {
+            ApproachCameraCrossFadeSW(1);
+        }
+        SetEffects(6, 1, cam_stance.eff);
     }
-    SetEffects(6, 1, cam_stance.eff);
     cam_stance.dist_old = d;
 
     sceVu0CopyVector(tgt, cam_stance.base);

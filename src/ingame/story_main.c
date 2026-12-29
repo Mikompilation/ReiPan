@@ -31,6 +31,7 @@
 #include "ingame/plyr/player.h"                         // PlyrClear234
 #include "ingame/story_door.h"                          // MapAreaNoGet
 #include "main/gphase.h"                                // GetGPhaseCtrl, GPHASE_CTRL::SetNext
+#include "reipan/replay/reipan_replay.h"   // PC: ReiPan_MotionLog
 #include "reipan/reipan_ui/reipan_rml_minimap.h"         // PC: ReiPan_RmlMinimapShow
 #include "outgame/title_menu.h"                         // TitleMovieFlagClear
 #include "system/eeiop/cd_file_dat.h"                   // MISSION_LOAD_PHF, LOADING_PHF
@@ -239,6 +240,21 @@ int one_Story_NowLoading(void)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. Normal play between two ticks: what moves, and what a picture
+// draws, which its own tick does too (IngameBetweenMark).
+
+static void StoryNormalMove(void)
+{
+    IngameMainBetween(0);
+}
+
+void StoryNormalDraw(void)
+{
+    IngameDrawSub(0);
+    ReiPan_RmlMinimapShow();            // the minimap over play
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // Phase 32 Story_Normal: play.
 // FF3 0x00120f78.
 
@@ -260,8 +276,9 @@ int end_Story_Normal(void)
 int one_Story_Normal(void)
 {
     int ret = IngameMain(0);
-    IngameDrawSub(0);
-    ReiPan_RmlMinimapShow();            // PC: the minimap over play
+    IngameBetweenMark(StoryNormalMove, StoryNormalDraw);    // PC: pictures after this tick start here
+    StoryNormalDraw();
+    ReiPan_MotionLog();                 // PC
     return ret;
 }
 

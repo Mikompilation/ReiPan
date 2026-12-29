@@ -9,7 +9,9 @@
 #include "ingame/plyr/acs_model.h"
 
 #include "graphics/graph3d/sgd_types.h"                 // SGDCOORDINATE
+#include "graphics/mmanage.h"                           // ModelManager::MovesBetween
 #include "system/eeiop/cd_file_dat.h"                   // A000_PK4
+#include "reipan/os/reipan_step.h"                      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -36,6 +38,33 @@ AcsModel::AcsModel()
     coord     = nullptr;
     alpha_spd = 0.0f;
     alpha     = ACS_MODEL_ALPHA_MAX;
+    stepped   = 0;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. An accessory that swings is stepped as it is drawn, on the
+// joint it hangs from. In a picture between two ticks that joint has moved on by
+// then: the tick's own step is done before it does (StepBetween), and the drawing
+// adds the part of one.
+
+void AcsModel::StepBetween()
+{
+    if (mot == nullptr || coord == nullptr || !mot->MovesBetween())
+        return;
+    UpdateMatrix();
+    stepped = 1;                        // taken back with everything else
+}
+
+void AcsModel::SetWorldMatrix(sceVu0FMATRIX m)
+{
+    if (stepped == 0)
+    {
+        GameModel::SetWorldMatrix(m);
+        return;
+    }
+    ReiPan_StepMoveBegin();
+    GameModel::SetWorldMatrix(m);
+    ReiPan_StepMoveEnd();
 }
 
 // ──────────────────────────────────────────────────────────────────────

@@ -22,9 +22,12 @@
 #include "reipan/gameplay/reipan_ots_geometry.h"
 #include "reipan/io/reipan_game_mouse.h"        // the mouse turns it too
 #include "system/os/system.h"                    // GetSysWrk: the game tick
+#include "reipan/os/reipan_step.h"               // the pictures between two ticks
 #include "reipan/io/reipan_log.h"                // ReiPan_LogPrintf
 #include "system/pad/pad.h"                     // pad_wrk
 #include "system/pad/pad_ctrl.h"                // IsPadLocked
+
+#include <SDL3/SDL_assert.h>
 
 #include <math.h>
 #include <string.h>
@@ -169,6 +172,7 @@ float g_boom = 0.0f;
 int   g_boom_hold = 0;
 float g_shoulder_scale = 1.0f;
 float g_pivot[3];
+float g_pivot_was[3];            // what the pivot followed last
 int   g_pivot_valid = 0;
 const PLYR_WRK *g_pivot_owner = nullptr;
 int   g_hide_model = 0;
@@ -201,6 +205,7 @@ int   g_last_valid = 0;
 int   g_blend = 0;
 float g_blend_p[3];
 float g_blend_i[3];
+int   g_blend_used = 0;          // the blend's step last shown, 0: none
 
 /* The heading the left stick is relative to; held across a cut until the
  * stick is let go. */
@@ -228,6 +233,47 @@ float g_eye_last_yaw = 0.0f;
 float g_end_pos[3];
 
 ReiPan_OverShoulderDebug g_debug;
+
+/* All of the above but the settings and the log's. */
+struct Kept
+{
+    void  *at;
+    size_t size;
+};
+#define KEEP(name) {&name, sizeof(name)}
+const Kept g_kept[] = {
+    KEEP(g_active), KEEP(g_was_active), KEEP(g_game_camera), KEEP(g_ctrl_tick),
+    KEEP(g_yaw), KEEP(g_pitch), KEEP(g_boom), KEEP(g_boom_hold), KEEP(g_shoulder_scale),
+    KEEP(g_pivot), KEEP(g_pivot_was), KEEP(g_pivot_valid), KEEP(g_pivot_owner),
+    KEEP(g_hide_model), KEEP(g_blend_hide), KEEP(g_look_idle), KEEP(g_walk_free_ticks),
+    KEEP(g_event_prev), KEEP(g_event_last_pos), KEEP(g_guide_pending),
+    KEEP(g_guide_ticks), KEEP(g_guide_yaw), KEEP(g_guide_pitch), KEEP(g_recenter),
+    KEEP(g_stock_cam), KEEP(g_stock_valid), KEEP(g_overrode), KEEP(g_overrode_tick),
+    KEEP(g_last_p), KEEP(g_last_i), KEEP(g_last_valid), KEEP(g_blend), KEEP(g_blend_p),
+    KEEP(g_blend_i), KEEP(g_blend_used), KEEP(g_move_ref), KEEP(g_move_latched),
+    KEEP(g_move_src_prev), KEEP(g_resume_valid), KEEP(g_resume_pos),
+    KEEP(g_resume_facing), KEEP(g_eye_h), KEEP(g_finder_tick), KEEP(g_finder_pitch),
+    KEEP(g_door_prev), KEEP(g_carry_pos), KEEP(g_carry_yaw), KEEP(g_eye_last_pos),
+    KEEP(g_eye_last_yaw), KEEP(g_end_pos), KEEP(g_debug),
+};
+#undef KEEP
+unsigned char g_kept_bytes[sizeof(GRA3DCAMERA) + 1024];
+
+void CopyKept(bool back)
+{
+    size_t used = 0;
+    for (const Kept &one : g_kept)
+    {
+        if (used + one.size > sizeof(g_kept_bytes))
+        {
+            SDL_assert_release(!"g_kept_bytes is too small");
+            return;
+        }
+        void *kept = g_kept_bytes + used;
+        memcpy(back ? one.at : kept, back ? kept : one.at, one.size);
+        used += one.size;
+    }
+}
 
 float Clamp(float v, float lo, float hi)
 {
@@ -468,6 +514,7 @@ void Activate()
     }
 
     TargetPivot(g_pivot);
+    memcpy(g_pivot_was, g_pivot, sizeof(g_pivot_was));
     g_pivot_valid = 1;
     g_pivot_owner = plyr;
     g_look_idle = kAutoFollowDelay;
@@ -553,7 +600,7 @@ void FollowBody(const PLYR_WRK *plyr)
         /* Her hands are the door's: nothing turns the view, but the mouse is
          * kept, or the pointer would appear while it opens. */
         ReiPan_GameMouseRequestLook();
-        g_pitch *= kDoorEase;
+        g_pitch *= ReiPan_StepDecay(kDoorEase);
     }
 
     if (g_was_active && door != g_door_prev &&
@@ -569,10 +616,10 @@ void FollowBody(const PLYR_WRK *plyr)
 
     for (int i = 0; i < 3; i++)
     {
-        g_carry_pos[i] *= kDoorEase;
+        g_carry_pos[i] *= ReiPan_StepDecay(kDoorEase);
         g_eye_last_pos[i] = plyr->pos[i] + g_carry_pos[i];
     }
-    g_carry_yaw *= kDoorEase;
+    g_carry_yaw *= ReiPan_StepDecay(kDoorEase);
     g_eye_last_yaw = Wrap(g_yaw + g_carry_yaw);
 }
 
@@ -580,7 +627,7 @@ void BuildFirstPerson(float out_p[3], float out_i[3])
 {
     const PLYR_WRK *plyr = Player();
 
-    g_eye_h += (EyeHeight(plyr) - g_eye_h) * kEyeHeightEase;
+    g_eye_h += (EyeHeight(plyr) - g_eye_h) * ReiPan_StepEase(kEyeHeightEase);
 
     const float cp = cosf(g_pitch);
     const float forward[3] = {sinf(g_eye_last_yaw) * cp, -sinf(g_pitch),
@@ -603,8 +650,9 @@ void BuildFirstPerson(float out_p[3], float out_i[3])
 int UpdateLook()
 {
     const bool eyes = FirstPerson();
-    const float yaw_speed = Deg(eyes ? kEyeStickYawDeg : kStickYawDeg);
-    const float pitch_speed = Deg(eyes ? kEyeStickPitchDeg : kStickPitchDeg);
+    /* The sticks' speeds; the mouse gives a way, not a speed. */
+    const float yaw_speed = Deg(eyes ? kEyeStickYawDeg : kStickYawDeg) * ReiPan_StepMove();
+    const float pitch_speed = Deg(eyes ? kEyeStickPitchDeg : kStickPitchDeg) * ReiPan_StepMove();
     u_char x = 0x80;
     u_char y = 0x80;
     int    moved = 0;
@@ -683,8 +731,8 @@ void UpdateRecenter(const PLYR_WRK *plyr)
         return;
     }
     const float delta = Wrap(plyr->rot[1] - g_yaw);
-    g_yaw = Wrap(g_yaw + delta * kRecenterRate);
-    g_pitch += (Deg(kDefaultPitchDeg) - g_pitch) * kRecenterRate;
+    g_yaw = Wrap(g_yaw + delta * ReiPan_StepEase(kRecenterRate));
+    g_pitch += (Deg(kDefaultPitchDeg) - g_pitch) * ReiPan_StepEase(kRecenterRate);
     ClampPitch();
     if (fabsf(delta) < Deg(0.5f))
     {
@@ -703,7 +751,7 @@ void AutoFollow(const PLYR_WRK *plyr)
      * camera would chase the turn. */
     const float moved = sqrtf(plyr->move_last[0] * plyr->move_last[0] +
                               plyr->move_last[2] * plyr->move_last[2]);
-    if (moved < 0.03f || (plyr->flags2 & 0x3f800) != 0)
+    if (moved < 0.03f * ReiPan_StepMove() || (plyr->flags2 & 0x3f800) != 0)
     {
         return;
     }
@@ -713,7 +761,7 @@ void AutoFollow(const PLYR_WRK *plyr)
     {
         return;
     }
-    g_yaw = Wrap(g_yaw + delta * kAutoFollowRate);
+    g_yaw = Wrap(g_yaw + delta * ReiPan_StepEase(kAutoFollowRate));
 }
 
 /* ---- the Scare camera ------------------------------------------------------ */
@@ -765,8 +813,8 @@ void UpdateGuide(int player_looked)
     }
     const float dyaw = Wrap(g_guide_yaw - g_yaw);
     const float dpitch = g_guide_pitch - g_pitch;
-    g_yaw = Wrap(g_yaw + dyaw * kGuideRate);
-    g_pitch += dpitch * kGuideRate;
+    g_yaw = Wrap(g_yaw + dyaw * ReiPan_StepEase(kGuideRate));
+    g_pitch += dpitch * ReiPan_StepEase(kGuideRate);
     ClampPitch();
     g_guide_ticks--;
     if (fabsf(dyaw) < Deg(kGuideDoneDeg) && fabsf(dpitch) < Deg(kGuideDoneDeg))
@@ -821,9 +869,10 @@ void BuildCamera(float out_p[3], float out_i[3])
     {
         for (int i = 0; i < 3; i++)
         {
-            g_pivot[i] += (target[i] - g_pivot[i]) * follow;
+            g_pivot[i] = ReiPan_StepFollow(g_pivot[i], g_pivot_was[i], target[i], follow);
         }
     }
+    memcpy(g_pivot_was, target, sizeof(g_pivot_was));
 
     Shoulder(shoulder);
     Forward(forward);
@@ -841,8 +890,8 @@ void BuildCamera(float out_p[3], float out_i[3])
         const float scale_target =
             collide ? FreeShoulder(g_pivot, shoulder) : 1.0f;
         g_shoulder_scale += (scale_target - g_shoulder_scale) *
-                            (scale_target < g_shoulder_scale ? kShoulderPullRate
-                                                             : kShoulderEaseOut);
+                            ReiPan_StepEase(scale_target < g_shoulder_scale ? kShoulderPullRate
+                                                                            : kShoulderEaseOut);
         g_shoulder_scale = Clamp(g_shoulder_scale, 0.0f, 1.0f);
         const float scale =
             g_shoulder_scale < scale_target ? g_shoulder_scale : scale_target;
@@ -876,7 +925,7 @@ void BuildCamera(float out_p[3], float out_i[3])
     }
     else
     {
-        g_boom += (allowed - g_boom) * kBoomEaseOut;
+        g_boom += (allowed - g_boom) * ReiPan_StepEase(kBoomEaseOut);
     }
 
     for (int i = 0; i < 3; i++)
@@ -925,12 +974,19 @@ void BuildCamera(float out_p[3], float out_i[3])
 
 void ApplyBlend(float p[3], float t_i[3])
 {
+    float left = (float)g_blend;
+    if (ReiPan_StepMoving() && g_blend < g_blend_used)
+    {
+        /* On from the step the tick showed. */
+        left = (float)g_blend_used - ReiPan_StepMove();
+    }
+    g_blend_used = g_blend;
     g_blend_hide = 0;
-    if (g_blend <= 0)
+    if (left <= 0.0f)
     {
         return;
     }
-    float t = (float)g_blend / (float)kBlendTicks;
+    float t = left / (float)kBlendTicks;
     t = t * t;
     for (int i = 0; i < 3; i++)
     {
@@ -1057,9 +1113,13 @@ void ReiPan_OverShoulderBeginFrame(void)
 {
     EnsureSettings();
 
-    /* The scenery drawn last frame is what the camera collides with now. */
-    ReiPan_OtsGeomNextFrame();
-    ReiPan_OtsGeomSetEnabled(g_set.enabled && g_set.collision && !g_set.first_person);
+    /* The scenery drawn last frame is what the camera collides with now, and in
+     * the pictures between this tick and the next. */
+    if (!ReiPan_StepMoving())
+    {
+        ReiPan_OtsGeomNextFrame();
+        ReiPan_OtsGeomSetEnabled(g_set.enabled && g_set.collision && !g_set.first_person);
+    }
 
     GRA3DCAMERA *cam = gra3dGetCamera();
 
@@ -1123,7 +1183,7 @@ void ReiPan_OverShoulderCameraCtrl(void)
 
     /* Each change of the game's camera while this one is on, in the log, so
      * a place where it does not take over can be told apart from the rest. */
-    if (g_set.enabled && g_game_camera != g_logged_camera)
+    if (g_set.enabled && g_game_camera != g_logged_camera && !ReiPan_StepMoving())
     {
         ReiPan_LogPrintf("[camera] %s: the game's camera is now the %s%s\n",
                          g_set.first_person ? "first person" : "over-the-shoulder",
@@ -1261,6 +1321,16 @@ void ReiPan_OverShoulderEndFrame(void)
     memcpy(g_end_pos, gra3dGetCamera()->matCoord[3], sizeof(g_end_pos));
 }
 
+void ReiPan_OverShoulderKeep(void)
+{
+    CopyKept(false);
+}
+
+void ReiPan_OverShoulderPutBack(void)
+{
+    CopyKept(true);
+}
+
 int ReiPan_OverShoulderActive(void)
 {
     return g_active;
@@ -1328,7 +1398,7 @@ void ReiPan_FirstPersonLook(int stick_held)
         }
         if (g_recenter)
         {
-            g_pitch -= g_pitch * kRecenterRate;
+            g_pitch -= g_pitch * ReiPan_StepEase(kRecenterRate);
             g_recenter = fabsf(g_pitch) > Deg(0.5f);
         }
         UpdateGuide(looked);

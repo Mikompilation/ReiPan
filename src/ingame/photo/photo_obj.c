@@ -26,6 +26,7 @@
 #include "ingame/plyr/plyr_sub.h"              // PlyrGetJointPos
 #include "ingame/sound/snd_ctrl.h"             // SndSePlay / SndSeVolFade / SndSeFadeStop
 #include "system/os/system.h"                  // GetPALMode
+#include "reipan/os/reipan_step.h"                      // PC: the pictures between two ticks
 
 // The player's distance to pos on the ground plane: FF3 inlines the VU0
 // sequence (vsub.xyz, vmul.xyz, vaddz.x, vsqrt) at both uses; y is ignored.
@@ -158,10 +159,18 @@ void PhotoObjLoadRestore(void)
 // fl 1), its speed / wave values copied into the slot. FF3 writes this out
 // three times in PhotoObjSlotEffStep.
 
+// PC: what this tick asked for, for the pictures up to the next one
+static EFFECT_CONT     *photo_obj_deform[PHOTO_OBJ_SLOT_NUM][2];
+static EFF_PDEFORM_PRM *photo_obj_deform_prm[PHOTO_OBJ_SLOT_NUM][2];
+
 static void PhotoObjDeformReq(PHOTO_OBJ_SLOT *slot, int i, EFF_PDEFORM_PRM *prm, int alpha)
 {
+    int no = (int)(slot - photo_obj_slot);
+
+    photo_obj_deform_prm[no][i] = prm;
     slot->fw[i][0] = prm->Fw[0];
     slot->fw[i][1] = prm->Fw[1];
+    photo_obj_deform[no][i] = (EFFECT_CONT *)
     SetEffects(0x16, 1, prm->Type, alpha, (double)prm->Prm[0], (double)prm->Prm[1], slot->eff_pos,
                0, 0, 0, (void *)nullptr, (void *)&slot->fw[i][0], (void *)&slot->fw[i][1], (void *)nullptr,
                prm->Col[0], prm->Col[1], prm->Col[2]);
@@ -263,6 +272,7 @@ void PhotoObjMain(void)
     int             delta;
     int             i;
 
+    memset(photo_obj_deform, 0, sizeof(photo_obj_deform));
     photo_obj_state.target = -1;
     photo_obj_state.hint = 0;
     FilamentSetHint(GetPhotoModeWrk244(), 0.0f);
@@ -345,6 +355,68 @@ void PhotoObjMain(void)
 
     if ((ingame_wrk.plyr_wrk->flags & PLYR_FLG_800000) == 0)
         photo_obj_state.hold = 0;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. A picture between two ticks, the part k of a tick after the
+// last one: the deforms turn with the picture's camera, and the fades of what
+// that tick showed go on. A tick places the deforms before it moves its camera,
+// so they stay that far behind and go on by the camera's own move.
+
+static sceVu0FVECTOR photo_obj_eff_was[PHOTO_OBJ_SLOT_NUM];     // their points from the tick's camera
+
+void PhotoObjBetweenBegin(void)
+{
+    sceVu0FMATRIX mat;
+
+    for (int no = 0; no < PHOTO_OBJ_SLOT_NUM; no++)
+    {
+        if (photo_obj_slot[no].no != -1)
+            EffKind1EMatrix(photo_obj_eff_was[no], mat, photo_obj_slot[no].pos);
+    }
+}
+
+void PhotoObjBetween(float k)
+{
+    for (int no = 0; no < PHOTO_OBJ_SLOT_NUM; no++)
+    {
+        PHOTO_OBJ_SLOT *slot = &photo_obj_slot[no];
+        EFFECT_CONT    *glow = (EFFECT_CONT *)slot->eff;
+        sceVu0FMATRIX   mat;
+        sceVu0FVECTOR   now;
+        float           rate;
+
+        if (slot->no == -1)
+            continue;
+
+        if (glow != nullptr && glow->dat.fl32[1] > 0.0f)
+        {
+            rate = (float)slot->alpha.val + (float)slot->alpha.delta * k;
+            rate = rate < 0.0f ? 0.0f : rate > 128.0f ? 128.0f : rate;
+            EffKind1ESetRate(rate / 128.0f, glow);
+        }
+
+        if (photo_obj_deform[no][0] == nullptr && photo_obj_deform[no][1] == nullptr)
+            continue;
+        EffKind1EMatrix(now, mat, slot->pos);
+        for (int i = 0; i < 3; i++)
+            slot->eff_pos[i] += now[i] - photo_obj_eff_was[no][i];
+        if (slot->rate < slot->rate_to)
+        {
+            rate = slot->rate + 0.1f * k;
+            rate = rate > slot->rate_to ? slot->rate_to : rate;
+        }
+        else
+        {
+            rate = slot->rate - 0.1f * k;
+            rate = rate < slot->rate_to ? slot->rate_to : rate;
+        }
+        for (int i = 0; i < 2; i++)
+        {
+            if (photo_obj_deform[no][i] != nullptr)
+                photo_obj_deform[no][i]->max = (u_int)(int)(rate * (float)photo_obj_deform_prm[no][i]->Alpha);
+        }
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────

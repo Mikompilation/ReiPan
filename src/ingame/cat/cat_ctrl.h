@@ -125,6 +125,8 @@ void CatCtrlLoadRestore(void);          // FF3 0x00142008 (IngameLoadEnd / Ingam
 void CatCtrlReset(void);                // FF3 0x00142020 (IngameNewGameReset)
 void CatCtrlEnd(void);                  // FF3 0x00142038 (IngameEnd)
 void CatCtrlMain(void);                 // FF3 0x00142058 (IngameMain)
+void CatAcsBetween(void);               // PC: IngameMainBetween, before anything moves
+void CatMainBetween(void);              // PC: its part of a picture between two ticks
 int  CatMdlCreate(s_char cat, s_char type, int act_reset);  // FF3 0x00141c58: type -1: the current; 1 when both loads started
 int  CatMdlDelete(s_char cat);          // FF3 0x00141e70: GO_DREAM_WORLD (0); 1 when there were models
 int  CatMdlChange(s_char cat, s_char type, int act_reset);  // FF3 0x00141f28: NPC_MODEL_CHANGE (type -1: the previous)

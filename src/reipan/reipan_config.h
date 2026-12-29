@@ -41,9 +41,8 @@ typedef struct ReiPan_ConfigRenderer
     float aspect_ratio;      /* used when aspect_mode is CUSTOM */
     int   lighting_mode;     /* REIPAN_LIGHTING_*      */
     int   shadow_filter;     /* REIPAN_SHADOW_FILTER_*  */
-    int   extra_presents;    /* frame smoothing: 0..3 additional presents */
-    int   interpolate_presents;
-    int   interpolate_geometry; /* blend the world too, not just the camera */
+    int   picture_rate;      /* pictures drawn a second in play; 0: one a tick,
+                              * -1: the display's own rate */
 
     /* Output transform.  See the block comment above
      * ReiPan_RendererSetHdrMode() in rendering/reipan_renderer.h. */

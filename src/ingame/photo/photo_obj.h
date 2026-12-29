@@ -91,6 +91,8 @@ void   PhotoObjHoldAlpha(void);                     // FF3 0x002289e8: photo_dat
 int    PhotoObjGetTarget(void);                     // FF3 0x002289f8: roku_pzl.c 0x23c868
 int    PhotoObjTargetIsOn(void);                    // FF3 0x00228a08: unreferenced
 int    PhotoObjHintInView(float dmax, float deg);   // FF3 0x00228a58: unreferenced
+void   PhotoObjBetweenBegin(void);                  // PC: before the camera of a picture between two ticks moves
+void   PhotoObjBetween(float k);                    // PC: a picture between two ticks, after its camera
 float *PhotoObjGetHintPos(void);                    // FF3 0x00228aa0: unreferenced
 int    PhotoObjSlotSaveGet(void **addr);            // FF3 0x00228ab8: save block 30 {0x3f66e0, 0x140}
 void   PhotoObjLoadRestore(void);                   // PC: IngameLoadRestore, the saved effect pointers dropped

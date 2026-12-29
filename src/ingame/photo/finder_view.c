@@ -22,6 +22,7 @@
 #include "ingame/photo/fndr_parts.h"        // PhotoShakeWork
 #include "ingame/plyr/player.h"             // PLYR_WRK, PlyrCamAble, PlyrFlashAble
 #include "sdk/libvu0.h"                     // sceVu0AddVector
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -301,6 +302,27 @@ SPRT_DAT hud_sprt[HUD_SPRT_NUM] =
 // The viewfinder camera
 // ──────────────────────────────────────────────────────────────────────
 
+// PC: not in FF3. The zoom to show. The photo mode moves it after the camera
+// has taken it, so between two ticks it is the next tick's already: go there
+// from the one shown at the speed it moves at (PHOTO_MODE_WRK::ZoomCtrl).
+static float finder_view_zoom = 1.0f;
+
+static float FinderViewZoom(void)
+{
+    const float zoom = GetPhotoModeWrk()->GetZoom();
+    const float left = zoom - finder_view_zoom;
+
+    if (!ReiPan_StepMoving() || fabsf(left) > 0.031f)
+    {
+        finder_view_zoom = zoom;
+    }
+    else
+    {
+        finder_view_zoom += fminf(fabsf(left), 0.03f * ReiPan_StepMove()) * (left < 0.0f ? -1.0f : 1.0f);
+    }
+    return finder_view_zoom;
+}
+
 // FF3 0x001b6f20
 void FinderViewCameraCtrl(void)
 {
@@ -348,8 +370,11 @@ void FinderViewCameraCtrl(void)
     }
     else
     {
-        p->_000 -= 1.0f;
-        sceVu0AddVector(p->rot, p->rot, p->view_turn);
+        sceVu0FVECTOR turn;             // PC: view_turn
+
+        p->_000 -= ReiPan_StepMove();   // PC: 1
+        sceVu0ScaleVector(turn, p->view_turn, ReiPan_StepMove());
+        sceVu0AddVector(p->rot, p->rot, turn);
         RotLimitChk(&p->rot[1]);
     }
 
@@ -367,7 +392,7 @@ void FinderViewCameraCtrl(void)
     gra3dcamSetTarget(tgt, 1);
 
     PhotoShakeWork();
-    fov = GetPhotoModeWrk()->GetZoom() * 0.835f;
+    fov = FinderViewZoom() * 0.835f;    // PC: GetPhotoModeWrk()->GetZoom()
     gra3dcamSetFov(fov * (1.85f - GetPhotoModeWrk1e8()->GetDispRate()));
     gra3dApplyCamera(nullptr, 1, 1);
 }
@@ -417,9 +442,9 @@ void FinderViewTurnCtrl(void)
         {
             return;
         }
-        p->rot[1] += p->view_turn[1];
+        p->rot[1] += p->view_turn[1] * ReiPan_StepMove();   // PC: StepMove
         RotLimitChk(&p->rot[1]);
-        p->_000 -= 1.0f;
+        p->_000 -= ReiPan_StepMove();   // PC: 1
         if (p->_000 > 0.0f)
         {
             return;
@@ -428,7 +453,7 @@ void FinderViewTurnCtrl(void)
     else
     {
         acc = p->view_turn[0] * 0.5f;
-        p->_000 += 1.0f;
+        p->_000 += ReiPan_StepMove();   // PC: 1
         a = acc * p->_000 * p->_000 + p->view_from[0];
         RotLimitChk(&a);
         p->finder_pitch = a;

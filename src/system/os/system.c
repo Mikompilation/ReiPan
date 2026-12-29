@@ -40,11 +40,17 @@
 #include "reipan/io/reipan_log.h"       // PC: ReiPan_LogInit
 #include "reipan/os/reipan_host.h"      // PC: ReiPan_HostMain
 #include "reipan/os/reipan_pacing.h"    // PC: ReiPan_ResolveVBlankWait
+#include "reipan/os/reipan_between.h"   // PC: pictures between the ticks
+#include "reipan/os/reipan_rewind.h"    // PC: ReiPan_RewindLeave
+#include "reipan/os/reipan_step.h"      // PC: ReiPan_StepEndPartial
+#include "reipan/os/reipan_time.h"      // PC: ReiPan_GetPerformanceCounter
+#include "main/gphase.h"                // PC: GPhaseRunsFine
 #include "reipan/reipan_profiler.h"     // PC: ReiPan_ProfilerRecordVblankPacing
 #include "reipan/reipan_memory.h"       // PC: ReiPan_GetHostPointer
 #include "reipan/io/reipan_paths.h"           // PC: ReiPan_PathLogDataRoot
 #include "reipan/reipan_ui/reipan_rml_gamefiles.h" // PC: ReiPan_RmlGameFilesTick
 #include "reipan/rendering/reipan_renderer.h" // PC: ReiPan_RendererEndFrame
+#include "reipan/replay/reipan_replay.h"     // PC: the replay tool
 
 // ──────────────────────────────────────────────────────────────────────
 // Statics / globals
@@ -620,6 +626,7 @@ static int GameMain(void)
     {
     }
     ReiPan_PathLogDataRoot();
+    ReiPan_ReplayStart();
 
     InitMainSystem();
     for (;;)
@@ -627,9 +634,10 @@ static int GameMain(void)
         GameSystemStart();
         do
         {
-            GameSystemFrame();
+            const int ticked = GameSystemPicture();     // PC: GameSystemFrame() on the PS2
             sys = GetSysWrk();
-            sys->CheckSoftReset();
+            if (ticked)
+                sys->CheckSoftReset();
         } while (sys->IsSoftResetCountOver() == 0);
 
         sys->sreset_count = 0;
@@ -675,7 +683,9 @@ void InitMainSystem(void)
     PadInitAll();
 
     // PC: newlib's srand; the platform's stream is the ROM's rand().
-    ReiPan_SRand(REG_RCNT0_COUNT);
+    u_int seed = REG_RCNT0_COUNT;
+    ReiPan_ReplayValue(REIPAN_REPLAY_SEED, &seed, sizeof(seed));
+    ReiPan_SRand(seed);
     REG_RCNT0_MODE  = 0xc93;    // H-blank clock, count up, clear flags
     REG_RCNT1_MODE  = 0xc92;    // BUSCLK/256
     REG_RCNT0_COUNT = 0;
@@ -737,11 +747,22 @@ void WaitVBlank(void)
     int waits;
     uint64_t wait_start;
 
+    ReiPan_TickTimeScope timed(REIPAN_TICK_WAIT);   // PC
+
     count = 0;
     sceGsSyncPath(0, 0);
     while (PollSema(vblank_sema) != -1)
     {
         count++;
+    }
+
+    // PC: a replay asked to run flat out waits for nothing; the tick is the
+    // same tick however long it takes.
+    if (ReiPan_ReplayUnpaced())
+    {
+        REG_RCNT0_COUNT = 0;
+        REG_RCNT1_COUNT = 0;
+        return;
     }
 
     // PC: the platform's pacing override (a profiler harness) may replace the
@@ -755,17 +776,6 @@ void WaitVBlank(void)
     // field read as a frame that took that long to compute.
     wait_start = ReiPan_ProfilerNow();
     waits = 1;
-
-    // PC: with frame smoothing on, the tick waits for its own deadline: the
-    // wait below rounds one that ran slightly over up to a whole extra field.
-    if (ReiPan_PacingWaitTick(target))
-    {
-        ReiPan_ProfilerRecordVblankPacing(ReiPan_ProfilerNow() - wait_start,
-                                          count, waits, target);
-        REG_RCNT0_COUNT = 0;
-        REG_RCNT1_COUNT = 0;
-        return;
-    }
 
     if (remain > 0)
     {
@@ -797,13 +807,65 @@ void SendDMAMain(void)
     mgr = GetPacketBufMgr();
     sys = GetSysWrk();
     mgr->CheckVif1Stall();
-    WaitVBlank();
+    // PC: with pictures between the ticks a tick has a time of its own to wait
+    // for (GameSystemPicture). Otherwise the clock between them follows this
+    // one; here and not in WaitVBlank, which ChangeVideoMode calls too.
+    if (ReiPan_BetweenPaced())
+    {
+        ReiPan_TickTimeScope timed(REIPAN_TICK_WAIT);
+        ReiPan_BetweenWait();
+        REG_RCNT0_COUNT = 0;
+        REG_RCNT1_COUNT = 0;
+    }
+    else
+    {
+        WaitVBlank();
+        ReiPan_BetweenFollow(GetTickLength());
+    }
     sys->count++;
     SwapDBuff();
     mgr->Kick();
 
     // PC: present the frame (main.c's pre_super begins it).
+    ReiPan_TickTimeScope timed(REIPAN_TICK_PRESENT);
     ReiPan_RendererEndFrame();
+    ReiPan_BetweenShown();
+    ReiPan_PictureCheck(0);
+}
+
+// PC: not in FF3. The same for a picture between two ticks, which goes back to
+// where the tick left everything as soon as it is drawn: the wait is long, and
+// what the loader has for the game would wait with it.
+
+void SendPictureBetween(uint64_t since)
+{
+    PACKET_BUF_MGR *mgr = GetPacketBufMgr();
+
+    mgr->CheckVif1Stall();
+    GetSysWrk()->count++;
+    SwapDBuff();
+    mgr->Kick();
+    ReiPan_StepEndPartial();
+    {
+        ReiPan_TickTimeScope copying(REIPAN_TICK_REWIND);
+        ReiPan_RewindLeave();
+    }
+
+    ReiPan_TickTimeAdd(REIPAN_TICK_BETWEEN, since);
+    ReiPan_BetweenWait();
+    {
+        ReiPan_TickTimeScope timed(REIPAN_TICK_BETWEEN);
+        ReiPan_RendererEndFrame();
+    }
+    ReiPan_BetweenShown();
+    ReiPan_BetweenEndPicture();
+}
+
+// PC: not in FF3. A tick, in performance-counter units.
+
+uint64_t GetTickLength(void)
+{
+    return SYSTEM_VBLANK_WAIT_NUM * ReiPan_PacingFieldPeriod();
 }
 
 // ──────────────────────────────────────────────────────────────────────

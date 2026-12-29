@@ -1,0 +1,30 @@
+# Everything that moves between two ticks: for replay.py record --rate 120 --motion
+# and motion.py, with the game's cameras, and with --set over_shoulder_camera.enabled=1
+# and .first_person=1.  See walk.txt for the format.
+
+boot  30    100000  cross tap=40
+boot  50    100000  left tap=40
+boot  60    100000  start tap=90
+
+# Close whatever message is up; not in the viewfinder, where it would shoot.
+play  0     700     cross tap=47
+play  1200  100000  cross tap=47
+
+# Walk, run, round a circle, the right stick meanwhile.
+play  30    150     lx=127 ly=0
+play  150   260     lx=127 ly=0 square
+play  260   500     square turn=120
+play  500   620     turn=200 rx=200 ry=90
+play  620   700     rx=40 ry=170
+
+# The Camera Obscura: raise, look about, step, lower.
+play  720   724     triangle
+play  760   860     rx=220 ry=127
+play  860   920     rx=60 ry=220
+play  920   980     rx=127 ry=20
+play  980   1060    lx=127 ly=0
+play  1060  1140    lx=230 ly=127 rx=190 ry=150
+play  1160  1164    triangle
+
+play  1200  1500    square turn=170
+play  1500  1700    lx=230 ly=60 rx=215 ry=127

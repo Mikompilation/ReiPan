@@ -33,6 +33,7 @@
 #include "system/os/system.h"               // GetPALMode
 #include "system/pad/pad_ctrl.h"            // CheckPadTrgPlaySe, pad_key
 #include "ingame/item/prg/item.h"      // ItemGetCnt, ITEM_NUM
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -42,6 +43,7 @@
 // unassigned@001ef370 (libvu0 helpers)
 float NormalizeAngle(float fAngle);
 float Vu0Cosf(float x);
+void WorldToScreenPos(float *pos, float *sx, float *sy);   // FF3 0x00180710 (effect_sub.c)
 
 // ──────────────────────────────────────────────────────────────────────
 
@@ -552,6 +554,13 @@ void DamageDispWork(DAMAGE_DISP *d)
     d->pulse.Work();
 }
 
+// PC: part of a frame on.
+
+void DamageDispBetween(DAMAGE_DISP *d, float k)
+{
+    PhotoPulseBetween(&d->pulse, k);
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // Up in 5 (PAL) / 6 frames after 'delay', held 0x14 frames, then down.
 // FF3 0x001c2fc0.
@@ -635,6 +644,24 @@ void PhotoGage4bcWork(PHOTO_WRK_4BC *w)
     }
     else
         w->disp = now;
+}
+
+// PC: part of a frame on.
+
+void PhotoGage4bcBetween(PHOTO_WRK_4BC *w, float k)
+{
+    if (w->now < w->disp && w->wait_disp <= 0)
+    {
+        w->disp -= 0.05f * k;
+        if (w->disp < w->now)
+            w->disp = w->now;
+    }
+    if (w->now < w->tail && w->wait_tail <= 0)
+    {
+        w->tail -= 0.05f * k;
+        if (w->tail < w->now)
+            w->tail = w->now;
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -986,6 +1013,26 @@ void PhotoWrk274Work(PHOTO_WRK_274 *w)
     }
 }
 
+// PC: part of a frame on.
+
+void PhotoWrk274Between(PHOTO_WRK_274 *w, float k)
+{
+    w->rot0 += 10.0f * k;
+    w->rot1 -= 12.0f * k;
+    switch (w->state)
+    {
+    case 1:
+        w->alpha = (int)PhotoStepClamp((float)w->alpha + 32.0f * k, 0.0f, 128.0f);
+        break;
+    case 2:
+        w->alpha = (int)PhotoStepClamp((float)w->alpha - 32.0f * k, 64.0f, 128.0f);
+        break;
+    case 3:
+        w->alpha = (int)PhotoStepClamp((float)w->alpha - 5.0f * k, 0.0f, 128.0f);
+        break;
+    }
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // FF3 0x001c3988.
 
@@ -1078,6 +1125,17 @@ void FilamentWork(FILAMENT_WRK *w)
         w->rate = w->auto_rate;
     else if (w->hint != w->rate)
         w->rate = w->hint;
+}
+
+// PC: part of a frame on. The rates come from the enemies' tick and stay.
+
+void FilamentBetween(FILAMENT_WRK *w, float k)
+{
+    PhotoWrkVarBetween(&w->master_alp, k);
+    PhotoBlinkBetween(&fil_blink_core1, k);
+    PhotoBlinkBetween(&fil_blink_core2, k);
+    PhotoBlinkBetween(&fil_blink_whole1, k);
+    PhotoBlinkBetween(&fil_blink_whole2, k);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1285,6 +1343,15 @@ void PhotoShakeWork(void)
     float        *p;
     float         ofs;
 
+    // PC: between two ticks, the step of the shake the last one showed
+    if (ReiPan_StepMoving())
+    {
+        photo_shake_state  = photo_shake_state == 2 && photo_shake_cnt > 0 ? 2 : 0;
+        photo_shake_state2 = photo_shake_state2 == 2 && photo_shake_cnt2 > 0 ? 2 : 0;
+        photo_shake_cnt   -= photo_shake_state == 2;
+        photo_shake_cnt2  -= photo_shake_state2 == 2;
+    }
+
     if (photo_shake_state == 1)
     {
         photo_shake_cnt   = 0;
@@ -1429,6 +1496,12 @@ static int EneMarkId(const ENE_WRK *slot)
 // target (tracking change, slot id change) restarts the 10-step move.
 // FF3 0x001c4608. (Returns 10 in a register; nothing reads it.)
 
+
+// PC: the step each marker is shown at, and where the camera put its aim when
+// the picture's part of a tick began.
+static int   ene_mark_shown[ENE_WRK_MAX];
+static float ene_mark_aim[ENE_WRK_MAX][2];
+
 void EneMarkWork(PHOTO_ENE_MARK *mark)
 {
     for (int i = 0; i < ENE_WRK_MAX; i++)
@@ -1478,6 +1551,46 @@ void EneMarkWork(PHOTO_ENE_MARK *mark)
         m->id    = EneMarkId(slot);
         slot->mark_x = m->cur_x;
         slot->mark_y = m->cur_y;
+        ene_mark_shown[i] = step;       // PC
+    }
+}
+
+// PC: not in FF3. A marker's aim is one tick behind the camera (PlayerMain takes
+// it before CameraMain), so between two ticks it is moved by what the camera and
+// the finder have moved since the tick, and stays that tick behind.
+
+static void EneMarkAim(int i, float *x, float *y)
+{
+    ENE_WRK *slot = &ene_wrk[i];
+
+    if ((slot->flags & 0x80) == 0 || (slot->flags2 & 0x800) != 0)
+    {
+        *x = ingame_wrk.plyr_wrk->finder_x;
+        *y = ingame_wrk.plyr_wrk->finder_y;
+    }
+    else
+        WorldToScreenPos(slot->tpos, x, y);
+}
+
+void EneMarkBetweenBegin(void)
+{
+    for (int i = 0; i < ENE_WRK_MAX; i++)
+        EneMarkAim(i, &ene_mark_aim[i][0], &ene_mark_aim[i][1]);
+}
+
+void EneMarkBetween(PHOTO_ENE_MARK *mark, float k)
+{
+    for (int i = 0; i < ENE_WRK_MAX; i++)
+    {
+        PHOTO_ENE_MARK *m = &mark[i];
+        float           x, y;
+        float           t = PhotoStepClamp((float)ene_mark_shown[i] + k, 0.0f, 10.0f) / 10.0f;
+
+        EneMarkAim(i, &x, &y);
+        x = (float)m->to_x + (x - ene_mark_aim[i][0]);
+        y = (float)m->to_y + (y - ene_mark_aim[i][1]);
+        m->cur_x = (short)(int)((float)m->from_x + (x - (float)m->from_x) * t);
+        m->cur_y = (short)(int)((float)m->from_y + (y - (float)m->from_y) * t);
     }
 }
 
@@ -1527,6 +1640,13 @@ void EneMarkDraw(float x, float y, PHOTO_ENE_MARK *mark, int alpha, int real)
                 v = alpha;
         }
         m->alpha = (u_char)v;
+        // PC: between two ticks, further on at the same speed
+        if (ReiPan_StepAhead() != 0.0f)
+        {
+            float go = (float)step * ReiPan_StepAhead();
+
+            m->alpha = (u_char)PhotoStepClamp((float)v + (IsActEnemy(i) == 0 ? -go : go), 0.0f, (float)alpha);
+        }
 
         if (m->alpha != 0)
         {
@@ -1596,6 +1716,32 @@ void HudHpWork(HUD_HP_WRK *hp)
         hp->phase = 0.0f;
     else
         hp->phase = NormalizeAngle(hp->phase + 0.31415927f);
+}
+
+// PC: part of a frame on, by the same steps.
+
+void HudHpBetween(HUD_HP_WRK *hp, float k)
+{
+    float now = hp->now;
+
+    if (hp->disp < now)
+        hp->disp = PhotoStepClamp(hp->disp + 0.02f * k, 0.0f, now);
+    else if (now < hp->disp && hp->wait_disp <= 0)
+    {
+        hp->disp -= 0.04f * k;
+        if (hp->disp < now)
+            hp->disp = now;
+    }
+    if (now < hp->tail && hp->wait_tail <= 0)
+    {
+        hp->tail -= 0.02f * k;
+        if (hp->tail < now)
+            hp->tail = now;
+    }
+    if (hp->tail < hp->disp)
+        hp->tail = hp->disp;
+    if (0 < ingame_wrk.plyr_wrk->hp && ingame_wrk.plyr_wrk->hp <= ingame_wrk.plyr_wrk->hp_max / 5)
+        hp->phase = NormalizeAngle(hp->phase + 0.31415927f * k);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1899,6 +2045,32 @@ void LENS_WRK::Work()
 
     fade_lens.Work();
     fade_label.Work();
+}
+
+// PC: part of a frame on: the stones, the slot switch and the two fades.
+
+void LensBetween(LENS_WRK *w, float k)
+{
+    if (PlyrGetCurNo() == CHR_NO_LENS)
+        return;
+
+    for (int i = 0; i < LENS_ICON_NUM; i++)
+    {
+        LENS_ICON *ic = &w->icon[i];
+
+        if (ic->state >= LENS_ICON_FLASH)
+            ic->rot += 6.0f * k;
+        if (ic->state == LENS_ICON_APPEAR)
+            ic->t = PhotoStepClamp(ic->t + 0.19999999f * k, 0.0f, 1.0f);
+        else if (ic->state == LENS_ICON_FLASH)
+            ic->t = PhotoStepClamp(ic->t + 0.099999994f * k, 0.0f, 1.0f);
+        else if (ic->state == LENS_ICON_VANISH)
+            ic->t = PhotoStepClamp(ic->t - 0.06666666f * k, 0.0f, 1.0f);
+    }
+    if (w->sw.state == 1 || w->sw.state == 2)
+        w->sw.t = PhotoStepClamp(w->sw.t + 0.125f * k, 0.0f, 1.0f);
+    PhotoFadeVarBetween(&w->fade_lens, k);
+    PhotoFadeVarBetween(&w->fade_label, k);
 }
 
 // ──────────────────────────────────────────────────────────────────────

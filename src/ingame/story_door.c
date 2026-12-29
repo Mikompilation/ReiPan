@@ -12,7 +12,9 @@
  * ======================================================================== */
 #include "ingame/story_door.h"
 #include "common/reipan_stub.h"
+#include "reipan/os/reipan_step.h"               // PC: ReiPan_StepShare
 #include "reipan/reipan_ui/reipan_rml_minimap.h" // PC: ReiPan_RmlMinimapShow
+#include "reipan/replay/reipan_replay.h"         // PC: ReiPan_MotionLog
 
 #include <string.h>                                     // memcpy
 
@@ -652,6 +654,38 @@ static void MapDoorRoomChange(void)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. A step's IngameMain; pictures after this tick start where it
+// ends (IngameBetweenMark), with what moves in it going on. What a step does
+// after its drawing is not in them: it shows in the next tick, the light blend
+// alone (DoorMove) by the share.
+
+static u_int door_main_skip;
+
+static void DoorMove(void)
+{
+    IngameMainBetween(door_main_skip);
+    if (map_door_step == MapDoorModeNow)
+    {
+        MapLightDualBetween(ReiPan_StepShare());
+    }
+}
+
+static void DoorDraw(void)
+{
+    IngameDrawSub(0);
+    ReiPan_RmlMinimapShow();
+}
+
+static int DoorMain(u_int skip)
+{
+    int ret = IngameMain(skip);
+
+    door_main_skip = skip;
+    IngameBetweenMark(DoorMove, DoorDraw);
+    return ret;
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // One frame with the locks held once more, then the door phase ends.
 // FF3 0x001f2c38.
 
@@ -660,7 +694,7 @@ int MapDoorModeAftEnd(void)
     int ret;
 
     MapDoorLockInc();
-    ret = IngameMain(0x1f);
+    ret = DoorMain(0x1f);
     IngameDrawSub(0);
     MapDoorLockDec();
     MapDoorLockDec();
@@ -683,7 +717,7 @@ int MapDoorModeAft(void)
     {
         MapDoorLockInc();
     }
-    ret = IngameMain(0x10);
+    ret = DoorMain(0x10);
     IngameDrawSub(0);
     if (in == 0)
     {
@@ -711,7 +745,7 @@ int MapDoorModeAft(void)
 
 int MapDoorModeNow(void)
 {
-    int ret = IngameMain(0x18);
+    int ret = DoorMain(0x18);
 
     IngameDrawSub(0);
     MapDoorVecCoordSet();
@@ -758,7 +792,7 @@ static void MapDoorModeEnd(void)
 
 static int MapDoorModeMsg(void)
 {
-    int ret = IngameMain(0x1c);
+    int ret = DoorMain(0x1c);
 
     IngameDrawSub(0);
     map_door_win->Main();
@@ -778,7 +812,7 @@ static int MapDoorModeMsg(void)
 
 static int MapDoorModeMsgOpen(void)
 {
-    int ret = IngameMain(0x1c);
+    int ret = DoorMain(0x1c);
 
     IngameDrawSub(0);
     map_door_win->Main();
@@ -799,7 +833,7 @@ static int MapDoorModeMsgOpen(void)
 
 int MapDoorModeClose(void)
 {
-    int ret = IngameMain(0x1c);
+    int ret = DoorMain(0x1c);
 
     IngameDrawSub(0);
     if (DoorMotionIsEnd() != 0)
@@ -856,7 +890,7 @@ int MapDoorModeClose(void)
 
 int MapDoorModeWait(void)
 {
-    int           ret  = IngameMain(0x19);
+    int           ret  = DoorMain(0x19);
     MAP_DOOR_DAT *door;
 
     IngameDrawSub(0);
@@ -915,7 +949,7 @@ int MapDoorModeWait(void)
 
 int MapDoorModeBfo(void)
 {
-    int ret = IngameMain(0x1e);
+    int ret = DoorMain(0x1e);
 
     IngameDrawSub(0);
     if (DoorMotionIsEnd() != 0)
@@ -1043,6 +1077,7 @@ int one_Story_Door_Open(void)
     int ret = map_door_step();
 
     ReiPan_RmlMinimapShow();            // PC: as in play
+    ReiPan_MotionLog();                 // PC
     if (map_door_step == nullptr)
     {
         map_door_phase = 0;

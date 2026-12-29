@@ -40,6 +40,7 @@
 #include "ingame/photo/photo_file.h"            // InitPhotoWrk
 #include "ingame/enemy/ene_main.h"             // EnemyMain
 #include "ingame/ingame.h"                     // IngameDrawSub, GPhaseCtrlRequest, SndSePlayStd
+#include "reipan/os/reipan_step.h"             // PC: the pictures between two ticks
 #include "ingame/ingame_wrk.h"                 // ingame_wrk
 #include "ingame/item/prg/soul_list.h"         // SoulListSetHave
 #include "ingame/map/MapObjWrk.h"              // MapObjUpdateRoom
@@ -646,10 +647,51 @@ void PhotoSeqStart(PHOTO_WRK_DEF *def)
 // row matches.
 // FF3 0x002285b8
 
+// PC: not in FF3. A picture between two ticks: what the step's tick draws, with
+// its counter part of a frame on, and nothing else of the step. For those that
+// PhotoBetweenRow names; the others last a tick each or stand still.
+static void PhotoBetweenDraw(void)
+{
+    const float part = ReiPan_StepAhead();
+
+    switch (photo_wrk.mode)
+    {
+    case 7:
+        PhotoFrameDraw(1, 100);
+        if ((photo_wrk.sta & (PHOTO_STA_HINT_LOAD | PHOTO_STA_FURN)) == 0)
+            PhotoZbufRefresh();
+        DrawPhotoFrame(PHOTO_FRAME_X, PHOTO_FRAME_Y);
+        break;
+    case 8:
+        PhotoHintDraw(0, photo_wrk.cnt > 0 ? (int)(((float)photo_wrk.cnt - part) * 2.0f) : 0);
+        break;
+    case 9:
+        PhotoStepHintMsg();             // the message window steps as it is drawn
+        break;
+    case 10:
+        PhotoHintDraw(2, photo_wrk.cnt > 0 ? (int)(100.0f - ((float)photo_wrk.cnt - part) * 2.0f) : 100);
+        break;
+    case 14:
+        IngameDrawSub(0);
+        DispPhotoFrame1(PHOTO_FRAME_X, PHOTO_FRAME_Y, 3, 100);
+        break;
+    }
+    ScreenFlashDraw();
+}
+
+// Step 14 stands still in its first tick: the effects do.
+static int PhotoBetweenRow(int mode)
+{
+    return (mode >= 7 && mode <= 10) || (mode == 14 && photo_wrk.cnt != 10);
+}
+
 int PhotoMain(void)
 {
     int mode = photo_wrk.mode;
     int ret;
+
+    if (PhotoBetweenRow(mode))          // PC: pictures after this tick start here
+        IngameBetweenMark(nullptr, PhotoBetweenDraw);
 
     for (const PHOTO_STEP *row = photo_step_tbl; row->mode >= 0; row++)
     {

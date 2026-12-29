@@ -460,6 +460,7 @@ public:
     void Start(float floor, int type);  // FF3 0x00185e80 (EffDripStart)
     void Splash();                      // FF3 0x00185e98 (EffDripSplash)
     void Step();                        // FF3 0x00185f28 (EffDripStep)
+    void Between(float k);              // PC: part of a frame on
     void Draw();                        // FF3 0x001861f0 (EffDripDraw)
 
     /* 0x00 */ int    state;            // 0 wait, 1 grow, 2 hang, 3 fall, 4 fade

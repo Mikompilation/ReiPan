@@ -26,6 +26,7 @@
 #include "ingame/movie_room_menu/prg/movie_projecter.h"    // IsMoviePhase
 #include "system/os/sys_heap.h"         // GetSystemHeapWrkP
 #include "system/os/system.h"           // GetFrameTimeScale
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // PC: FF3 keeps the per-bone key buffers on the stack (num_bone * 16 bytes
 // each, a variable-length frame); the host takes them from a vector.
@@ -127,6 +128,12 @@ BoneMotion::BoneMotion(ModelObject *obj, void *mot)
     blend_frame = 0.0f;
     frame_over  = 0.0f;
     blend       = 0;
+
+    posed_frame       = 0.0f;           // PC
+    posed_step        = 0.0f;
+    posed_blend_frame = 0.0f;
+    posed_blend       = 0;
+    set               = 1;
 }
 
 // FF3 0x002bd908 (deleting FF3 0x002bd918): the vptr only.
@@ -192,6 +199,17 @@ int BoneMotion::Step()
 
 int BoneMotion::Update(float *matrix)
 {
+    if (ReiPan_StepMoving())            // PC
+    {
+        PoseBetween(matrix);
+        return 0;
+    }
+    posed_frame       = frame;          // PC
+    posed_step        = GetStep();
+    posed_blend_frame = blend_frame;
+    posed_blend       = blend;
+    set               = 0;
+
     if (blend == 0)
         Pose(matrix);
     else
@@ -207,6 +225,48 @@ int BoneMotion::Update(float *matrix)
     blend       = 0;
     EndBlend();
     return 0;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. The pose between the last update's and the next one's, part
+// of a step on from the last. The
+// motion's own keys give it, as they do at any speed that is not a whole number.
+// One started or placed since is shown as the next update will: at its start.
+
+void BoneMotion::PoseBetween(float *matrix)
+{
+    const float now_frame       = frame;
+    const float now_blend_frame = blend_frame;
+    const int   now_blend       = blend;
+
+    if (set == 0)
+    {
+        const float step = posed_step * ReiPan_StepMove();
+
+        blend = posed_blend;            // first: GetFrameNum goes by it
+        frame = posed_frame;
+        blend_frame = posed_blend_frame;
+        if (blend != 0)
+        {
+            blend_frame = fminf(blend_frame + step, (float)GetFrameNum());
+        }
+        else
+        {
+            // to the last frame at most; past it is the next motion's, or none
+            const float last = (float)(GetFrameNum() - 1);
+            if (frame < last)
+                frame = fminf(frame + step, last);
+        }
+    }
+
+    if (blend == 0)
+        Pose(matrix);
+    else
+        BlendPose(matrix);
+
+    frame       = now_frame;
+    blend_frame = now_blend_frame;
+    blend       = now_blend;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -260,6 +320,10 @@ void VertexMotion::Init(ModelObject *obj, int no)
     hold     = 0;
     loop     = 0;
     reverse  = 0;
+
+    posed_frame = 0.0f;                 // PC
+    posed_step  = 0.0f;
+    set         = 1;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -289,6 +353,7 @@ void VertexMotion::Play(int loop, int stop_end, int reverse, float frame, float 
     if (!(frame < 0.0f))
         f = ((float)(num - 1) < frame) ? (float)(num - 1) : frame;
     SetFrame(f);
+    set = 1;                            // PC
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -351,12 +416,40 @@ int VertexMotion::Update()
     if (playing == 0)
         return 0;
 
+    posed_frame = frame;                // PC
+    posed_step  = GetStep();
+    set         = 0;
+
     Pose();
     if (Step() == 0)
         return 0;
     if (stop_end != 0)
         Stop();
     return 1;
+}
+
+// PC: not in FF3. As BoneMotion::PoseBetween: the frame part of a step on, to the
+// last (or first) one at most. A shape's weights are looked up by it; the hair's
+// springs and the cloth (their own Pose) go by ReiPan_StepMove instead.
+
+void VertexMotion::UpdateBetween()
+{
+    const float now = frame;
+
+    if (playing == 0)
+        return;
+    if (set == 0)
+    {
+        const float step = hold != 0 ? 0.0f : posed_step * ReiPan_StepMove();
+        const float last = fmaxf((float)(GetFrameNum(no) - 1), 0.0f);
+
+        if (reverse != 0)
+            frame = fmaxf(posed_frame - step, 0.0f);
+        else
+            frame = posed_frame < last ? fminf(posed_frame + step, last) : posed_frame;
+    }
+    Pose();
+    frame = now;
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -1373,8 +1466,12 @@ void ShpPhysicsMotion::Calc()
         d[i] = pos[i] - prev[i];
     MotCopyVec(prev, pos);
 
+    // PC: between two ticks d is what the bone has gone since the last one, a
+    // share already; the constant force and the velocity are a whole step's.
+    const float part = ReiPan_StepMove();
+
     for (i = 0; i < 3; i++)
-        force[i] = d[i] * prm->scale + prm->force[i] * prm->scale;
+        force[i] = d[i] * prm->scale + prm->force[i] * prm->scale * part;
     force[3] = 0.0f;
 
     // the rotation rows: xyz normalised (VU0 rsqrt), w kept
@@ -1397,7 +1494,7 @@ void ShpPhysicsMotion::Calc()
         const float push = isfinite(local[i]) ? local[i] : 0.0f;
 
         vel[i]    = (vel[i] + offset[i] * -prm->spring) * prm->damp;
-        offset[i] = offset[i] + vel[i] + push;
+        offset[i] = offset[i] + vel[i] * part + push;
     }
     sceVu0ClampVector(offset, offset, -1.0f, 1.0f);   // sdata 0x371388 / 0x37138c
 }
@@ -1929,6 +2026,13 @@ void ClothMotion::Calc(int collide)
     int            pass;
     int            i;
     float          limit;
+    // PC: between two ticks the points go the share of their way, and wind,
+    // gravity and the links each pull by it: they cancel out where a whole step's
+    // do, so what hangs still stays so. The bones have moved by it on their own.
+    const int      moving = ReiPan_StepMoving();
+    const float    part   = ReiPan_StepMove();
+    const float    step   = moving ? posed_step : GetStep();
+    const float    give   = (step < 2.0f ? step : 1.0f) * part;
 
     if (num_point <= 0 || calc_off != 0)
         return;
@@ -1965,7 +2069,7 @@ void ClothMotion::Calc(int collide)
     }
     sceVu0MulMatrix(mat[CLOTH_MAT_BONE1], inv[0], bmat[1]);
 
-    if (settled != 0 && collide != 0)
+    if (settled != 0 && collide != 0 && !moving)    // PC: moving
     {
         limit = follow ? 3.2f : 10.0f;              // sdata 0x371354 / 0x371358
         if (stepped != 0 && ClothDist(bmat[0][3], vec[0]) > limit)
@@ -2017,9 +2121,11 @@ void ClothMotion::Calc(int collide)
         if (pt->off != 0)
             continue;
         ClothAddXYZ(pt->force, param->gravity);
-        if (GetStep() < 2.0f)                       // sdata 0x371360
-            ClothScaleXYZ(pt->force, GetStep());
+        if (step < 2.0f)                            // sdata 0x371360
+            ClothScaleXYZ(pt->force, step);
         ClothAddXYZ(pt->move, pt->force);
+        if (moving)                                 // PC
+            ClothScaleXYZ(pt->move, part);
         ClothAddXYZ(pt->pos, pt->move);
     }
 
@@ -2030,8 +2136,8 @@ void ClothMotion::Calc(int collide)
         {
             if (point[i].off != 0)
                 continue;
-            if (GetStep() < 2.0f)                   // sdata 0x371360
-                ClothScaleXYZ(point[i].force, GetStep());
+            if (step < 2.0f || moving)              // sdata 0x371360
+                ClothScaleXYZ(point[i].force, give);
             ClothAddXYZ(point[i].pos, point[i].force);
         }
         if (collide != 0)
@@ -2093,6 +2199,28 @@ void ClothMotion::CalcWind()
 
     if (wind == 0 || wind_power <= 0.0f || wind_period <= 0)
         return;
+
+    // PC: between two ticks no dice: the gust where it is then, and for each
+    // point the half that it gets on average.
+    if (ReiPan_StepMoving())
+    {
+        const float at = (float)wind_frame + ReiPan_StepMove();
+
+        s = 0.0f;
+        if (wind_frame < wind_rise)
+            s = wind_power * Vu0Sinf(fminf(at / (float)wind_rise, 1.0f) * 3.1415927f);
+        else if (wind_frame >= wind_fall && wind_cycle > wind_fall)
+            s = wind_power * 0.3f
+              * Vu0Sinf(fmaxf((float)wind_cycle - at, 0.0f) * 3.1415927f / (float)(wind_cycle - wind_fall));
+        for (i = 0; i < 3; i++)
+            f[i] = wind_dir[i] * s * 0.5f;
+        for (i = 0; i < num_point; i++)
+        {
+            if (point[i].off == 0)
+                ClothAddXYZ(point[i].force, f);
+        }
+        return;
+    }
 
     wind_frame = (short)((wind_frame + 1) % wind_cycle);     // ROM: break 7 when wind_cycle is 0
     if (wind_frame == 0)
@@ -2211,9 +2339,46 @@ void ClothMotion::WriteVertex()
 // FF3 0x002162b8 (vtable +0x18)
 // callcheck: ClothMotionCalc, ClothMotionReset (members); ClothMotionWriteVertex (a tail jump in FF3)
 
+// PC: not in FF3. It hangs still: the last step moved no point and its bone is
+// where it was: nothing to do.
+
+bool ClothMotion::Rests() const
+{
+    const SGDCOORDINATE *coord = cloth_obj->GetCoord(((CLOTH_HEAD *)data->GetCloth(no))->mesh);
+
+    if (wind != 0 || param->type == CLOTH_TYPE_TWO_BONE || param->type == CLOTH_TYPE_TWO_BONE_F
+        || memcmp(coord[param->bone[0]].matLocalWorld, mat[CLOTH_MAT_WORLD], sizeof(sceVu0FMATRIX)) != 0)
+        return false;
+    for (int i = 0; i < num_point; i++)
+    {
+        const float *m = point[i].move;
+
+        if (point[i].off == 0 && fabsf(m[0]) + fabsf(m[1]) + fabsf(m[2]) > 0.01f)
+            return false;
+    }
+    return true;
+}
+
 void ClothMotion::Pose()
 {
     int i;
+
+    // PC: between two ticks one step by the share, if there is one to go on
+    // from; else the mesh stays as the tick left it.
+    if (ReiPan_StepMoving())
+    {
+        if (settled == 0 || written == 0 || stepped == 0 || reset_req != 0 || calc_off != 0
+            || (draw_en_371348 == 0 && (param->mask & 2) != 0) || Rests())
+            return;
+        Calc(1);
+        for (i = 0; i < num_point; i++)
+        {
+            if (!isfinite(point[i].pos[0]) || !isfinite(point[i].pos[1]) || !isfinite(point[i].pos[2]))
+                return;
+        }
+        WriteVertex();
+        return;
+    }
 
     if (settled == 0)
     {

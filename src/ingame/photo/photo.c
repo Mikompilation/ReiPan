@@ -36,6 +36,8 @@
 #include "system/pad/vib_pulse.h"       // VibPulseReqDist, VibPulseClear, VibPulseMain
 #include "sdk/libvu0.h"
 #include "ingame/menu/menu_mouse.h"    // PC: the mouse in menus
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
+#include "reipan/replay/reipan_replay.h" // PC: ReiPan_MotionLog
 
 #define PEEP_LOOK_SPEED     0.10471975f         // sdata 0x3717f4: 6 degrees (/ look_dist)
 #define PEEP_LOOK_SLOW      0.7f                // sdata 0x3717f8: slows over the last 30% of the limit
@@ -71,6 +73,7 @@ static void  *peep_eff;                 // sbss 0x3737a8 (gp+0x2b8): effect 7 wh
 // FF3 0x00226138.
 static void PeepStepUp(float lim, float step, float *v)
 {
+    step *= ReiPan_StepMove();          // PC
     if (lim <= *v + step)
     {
         *v = lim;
@@ -82,6 +85,7 @@ static void PeepStepUp(float lim, float step, float *v)
 // *v moves down by step, but not past lim. FF3 0x00226160.
 static void PeepStepDown(float lim, float step, float *v)
 {
+    step *= ReiPan_StepMove();          // PC
     if (*v - step <= lim)
     {
         *v = lim;
@@ -526,6 +530,17 @@ int init_Story_Peeping(void)
     return 1;
 }
 
+// PC: not in FF3. Its pictures between two ticks.
+static void PeepMove(void)
+{
+    IngameMainBetween(0);
+}
+
+static void PeepDraw(void)
+{
+    IngameDrawSub(0);
+}
+
 // Steps (peep_step): 0 fade out; 1 when black, onto the peeping camera
 // (PeepViewStart, the pulse, effect 7) and fade in; 2 when in (or the player
 // left mode 0), looking; 3 until pad_key[OK] (then 4) or a player mode (then
@@ -635,7 +650,9 @@ int one_Story_Peeping(void)
         return 1;
     }
 
+    IngameBetweenMark(PeepMove, PeepDraw);      // PC: pictures after this tick start here
     IngameDrawSub(0);
+    ReiPan_MotionLog();                         // PC
     return 0;
 }
 

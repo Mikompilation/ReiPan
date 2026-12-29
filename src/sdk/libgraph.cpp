@@ -143,9 +143,8 @@ static void VblankThreadMain(void *data)
 
         WaitForVblank(&s_vblank_thread_limiter);
 
-        /* The host's own field clock, which paces the game while frame
-         * smoothing is on.  The game's semaphore is posted by the callback
-         * below.  See reipan_pacing.h. */
+        /* The length of a tick (GetTickLength).  The game's semaphore is posted
+         * by the callback below. */
         ReiPan_PacingSignalField(
             s_vblank_period_ns.load(std::memory_order_relaxed));
 

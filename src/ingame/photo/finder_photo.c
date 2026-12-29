@@ -31,6 +31,7 @@
 #include "system/pad/pad_ctrl.h"        // CheckPad*PlaySe, pad_key
 #include "ingame/story_menu.h"  // IsLockTblOn, IsLockTblCnt
 #include "ingame/item/prg/item.h"      // ItemGetCnt
+#include "reipan/os/reipan_step.h"     // PC: the picture between two ticks
 #include "reipan/rendering/reipan_renderer.h" // PC: ReiPan_RendererDrawFinderMask
 
 // ──────────────────────────────────────────────────────────────────────
@@ -114,8 +115,13 @@ void PHOTO_MODE_WRK::ClearFlag()
 // camera up / down, and effect 5 while the camera is up.
 // FF3 0x001b58e8.
 
+
+// PC: the tick Main last ran in; Between has nothing to go on from otherwise.
+static unsigned int photo_main_tick;
+
 void PHOTO_MODE_WRK::Main()
 {
+    photo_main_tick = ReiPan_StepFrames();
     if (mode == PHOTO_MODE_FINDER)
         FinderMain();
     else
@@ -141,6 +147,49 @@ void PHOTO_MODE_WRK::Main()
         photo_eff5_val -= 4;
         SetEffects(5, 1, (int)photo_eff5_val);
     }
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. The picture between two ticks: every part goes on by k of a
+// frame at the speed the tick's Main left it with. No countdown, input or sound;
+// it is all taken back after the picture (reipan_step.h).
+
+void PHOTO_MODE_WRK::Between(float k)
+{
+    if (photo_main_tick != ReiPan_StepFrames())
+        return;
+
+    // the works' own order and conditions (FinderMain, RealMain)
+    tegata_level = (s_char)PhotoStepClamp((float)tegata_level + (float)tegata_step * k, 0.0f, 90.0f);
+    if (mode == PHOTO_MODE_FINDER || (ingame_wrk.b03 == 0 && PlyrGetCurNo() == 2))
+        FilamentBetween(&filament, k);
+    HudHpBetween(&hp, k);
+    PlyrGaugeBetween(&album_save_disp, k);
+    if (mode == PHOTO_MODE_FINDER)
+        LensBetween(&lens, k);
+    if (ingame_wrk.plyr_wrk->_250 == 0)
+        PhotoPulseBetween(&charger.flash, k);
+    w1e8.Between(k);
+    for (int i = 0; i < ENE_WRK_MAX; i++)
+        DamageDispBetween(&ene_wrk[i].dmg_disp, k);
+
+    if ((ingame_wrk.plyr_wrk->flags & PLYR_FLG_800000) != 0)
+    {
+        EneMarkBetween(ene_mark, k);
+        PhotoWrk180Between(&w180, k);
+        PhotoBlinkBetween(&film.blink, k);
+        PhotoWrk288Between(&w288, k);
+        if (mode == PHOTO_MODE_FINDER)
+        {
+            PhotoWrk274Between(&w274, k);
+            PhotoGage4bcBetween(&w4bc, k);
+        }
+    }
+
+    for (int i = 0; i < 2; i++)
+        PhotoWrkVarBetween(&hud_fade[i], k);
+    if (view_fade_frames != 0)
+        PhotoWrkVarBetween(&view_fade, k);
 }
 
 // ──────────────────────────────────────────────────────────────────────

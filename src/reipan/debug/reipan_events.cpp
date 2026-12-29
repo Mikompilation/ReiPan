@@ -90,10 +90,12 @@
 #include "ingame/event/prg/ev_main.h"           // EVENT_DATA_ADDR
 #include "ingame/ingame_wrk.h"                  // ingame_wrk
 #include "ingame/map/map_rectangle.h"           // MrecIsInEvent
+#include "ingame/movie_room_menu/prg/movie_projecter.h"  // MovieReqPlay
 #include "ingame/plyr/player.h"                 // GetPlyrAreaNo, PLYR_WRK
 #include "ingame/plyr/plyr_sub.h"               // PlyrGetJointRotY
 #include "reipan/debug/reipan_warp.h"           // ReiPan_WarpChapter / GoTo, ReiPanWarpSpot
 #include "reipan/io/reipan_log.h"               // ReiPan_LogPrintf
+#include "reipan/replay/reipan_replay.h"        // ReiPan_ReplayEnv
 #include "reipan/reipan_memory.h"               // ReiPan_GetHostPointer
 #include "system/pad/pad_ctrl.h"                // IsPadLocked
 
@@ -1695,12 +1697,13 @@ void Begin(Kind kind, int chapter, int target, Stage stage)
 // REIPAN_EVENT="chapter:2,jump:500,go:1061": asked for at boot, one after
 // the other, each once the one before is done and the game can take it (a
 // jump or a teleport needs the event file, which a chapter start loads).
+// "scene:12" plays a cutscene, a row of scene.c's table, where play is.
 std::vector<std::pair<std::string, int>> g_env;
 bool                                     g_env_read = false;
 
 void ReadEnvironment()
 {
-    const char *spec = std::getenv("REIPAN_EVENT");
+    const char *spec = ReiPan_ReplayEnv("REIPAN_EVENT");
 
     g_env_read = true;
     for (const char *p = spec; p != nullptr && *p != '\0';)
@@ -1742,6 +1745,10 @@ void StepEnvironment()
     else if (what == "go" && GetCatalogue() != nullptr && CanTeleport(nullptr) && ReiPan_WarpInPlay())
     {
         TeleportToEvent(n);
+    }
+    else if (what == "scene" && ReiPan_WarpInPlay())
+    {
+        MovieReqPlay(n, 1);
     }
     else
     {

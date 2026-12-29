@@ -48,6 +48,7 @@
 #include <math.h>                               // sqrtf
 #include <stddef.h>                             // offsetof
 #include <string.h>                             // memset
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // The event's work (bss 0x391000, TattooEvInit clears 0x80 bytes).
 // layout: host -- sky / ene are EE pointers at +0x20 / +0x24; the vectors
@@ -203,6 +204,9 @@ int TattooEvCameraMain(int rect_flg)
     float          fov;
     float          d;
     int            ret = 0;
+
+    if (ReiPan_StepMoving())            // PC: its steps are ticks'
+        return w->state < 2;
 
     total = TATTOO_EASE_FRAME / GetFrameTimeScale();
 

@@ -828,22 +828,6 @@ void gra3dDrawModelCb(GRA3DCAMERA *pCam, SGDFILEHEADER *pSgdTop, u_int uiCoord, 
     }
     _SetClipValue(fMinX, fMaxX, fMinY, fMaxY);
 
-    // PC: the box is fitted to this frame's camera; frame smoothing's
-    // in-between cameras move it with the mirror's centre, the mean of its
-    // first four points as gra3dCalcMirrorMatrix() takes it (that runs only
-    // once the camera is replaced), as a point (the points carry no w).
-    {
-        sceVu0FVECTOR vCentre;
-
-        for (i = 0; i < 3; i++)
-        {
-            vCentre[i] = (s_avMirrorPoint[0][i] + s_avMirrorPoint[1][i] + s_avMirrorPoint[2][i]
-                          + s_avMirrorPoint[3][i]) * 0.25f;
-        }
-        _ApplyMatrixW(vCentre, s_matScreenRectLocalWorld, vCentre, 1.0f);
-        ReiPan_Graph3dBeginScissorAnchor(vCentre);
-    }
-
     // Scissor to the screen rectangle and draw the reflection.
     gra3dSetGsRegisterDefault();
     SetGsRegCached((u_long)(s_iScreenRectMinX / 16 - MIRROR_SCREEN_X0)
@@ -898,7 +882,6 @@ void gra3dDrawModelCb(GRA3DCAMERA *pCam, SGDFILEHEADER *pSgdTop, u_int uiCoord, 
     }
     mgr->SetPacket(adrs + 0x70, 1, 1);
     ReiPan_RendererClearMirrorDepth();
-    ReiPan_RendererEndScissorAnchor();  // PC
 
     pDrawEnv = pdrawenv1;
     gra3dSetGsRegisterDefault();

@@ -358,16 +358,6 @@ enum DrawSource
     DRAW_SOURCE_COUNT
 };
 
-/* How a draw the CPU put on screen itself follows a reprojected camera -- see
- * DrawCommand::follow. */
-enum CameraFollow
-{
-    CAMERA_FOLLOW_NONE = 0,
-    CAMERA_FOLLOW_CLIP,
-    CAMERA_FOLLOW_ANCHOR,
-    CAMERA_FOLLOW_SKY,
-};
-
 struct DrawSourceFrameMetrics
 {
     uint64_t commands = 0;
@@ -405,34 +395,6 @@ struct DrawCommand
      * world-space bridges, which rebuild z from w with the meshes' own depth
      * row -- see ReversedDepthRow().  Reaches the shader as uClipZ.x. */
     bool clip_z_reversed = false;
-    /*
-     * Placed on screen by the CPU, through the camera live when the draw was
-     * queued, rather than by a model matrix -- so ReprojectDrawsAt() cannot
-     * re-aim it, and under an in-between camera it stays where the tick's own
-     * camera put it while the world moves on: a candle flame running ahead of
-     * its wick and snapping back at every tick.  `model` holds that camera's
-     * view-projection instead (such a draw has no model of its own).
-     *
-     *   CLIP    the vertices are that camera's clip coordinates, with the
-     *           host's reversed z -- the world-space effect bridges -- and
-     *           the whole draw is carried to the present's camera.
-     *   ANCHOR  a 2D sprite the effect code placed around one world point,
-     *           whose clip position under that camera is `anchor`; it moves
-     *           `anchor_gain` times as far as that point does on screen.
-     *   SKY     the sky grid (effect_oth.c EffSoraDrawSub), which is not
-     *           projected through the scene's camera at all -- see
-     *           SkyFollow.  `model` is unused.
-     *
-     * See CameraFollowTransform(), which sprite.vert applies (uClipZ.y).
-     */
-    CameraFollow follow = CAMERA_FOLLOW_NONE;
-    float anchor[4];
-    float anchor_gain;
-    /* The frame camera (g_frame_cameras) the draw was placed through, -1 for
-     * none: the camera live when it was queued, or for an anchored sprite the
-     * one its anchor was projected with.  Most draws share the frame's own;
-     * the mirror's reflected room has another -- see PresentCameraMatrix(). */
-    int camera = -1;
     bool indexed_mesh;
     bool animated_mesh;
     bool fragment_lighting;
@@ -466,14 +428,6 @@ struct DrawCommand
     bool depth_write;
     bool reverse_winding;
     GsScissor scissor;
-    /* The scissor box rides on a world point under frame smoothing's
-     * in-between cameras: gra3dMirror.c's box around the mirror, which the CPU
-     * worked out for the frame's own camera.  The point's clip position, z
-     * rebuilt like an anchor's, and the camera it was taken through -- see
-     * ReiPan_RendererBeginScissorAnchor(). */
-    bool scissor_follow = false;
-    float scissor_anchor[4];
-    int scissor_anchor_camera = -1;
 
     /* Index into g_fragment_light_states of the VU1 light image this draw's
      * fragment stage evaluates, and which of its three kernels it is
@@ -499,13 +453,6 @@ struct DrawCommand
      */
     bool shadow_caster = false;
     bool shadow_receiver = false;
-    /* A streamed mesh that lost triangles to the clip (the camera inside or
-     * against it): its vertices are a different subset each tick, so the
-     * extra frames cannot pair it vertex for vertex (PairGeometryDraws()). */
-    bool clipped = false;
-    /* What the stream drew, as ReiPan_RendererSetNextMeshStreamSource() named
-     * it; NULL when unnamed. */
-    const void *stream_source = nullptr;
 
     /*
      * The viewfinder surround, queued by ReiPan_RendererDrawFinderMask().  A
@@ -850,6 +797,24 @@ int g_anisotropy_max_supported = kMaxAnisotropy;
  * a source texture and its size, so the split reaches them by argument.
  */
 SDL_GPUTexture *g_scene_texture;
+
+/* The picture of the tick before the newest one.  A capture before the frame's
+ * first draw takes what the frame target still holds, the picture last shown;
+ * for the game that is always the last tick's, so with pictures in between it
+ * has to be put back, for the tick and for drawing it again. */
+SDL_GPUTexture *g_prior_texture;
+Uint32 g_prior_width;
+Uint32 g_prior_height;
+unsigned long long g_prior_tick;    /* g_slot_tick, 0 while there is none */
+bool g_prior_queued;                /* a draw of this frame samples it */
+bool g_prior_put_back;              /* the frame target no longer holds it */
+
+/* The newest tick's own, taken when a picture in between is about to replace it
+ * in the frame target.  ReiPan_RendererBeginTick() makes it the prior one. */
+SDL_GPUTexture *g_own_texture;
+Uint32 g_own_width;
+Uint32 g_own_height;
+unsigned long long g_own_tick;      /* g_slot_tick, 0 while there is none */
 Uint32 g_scene_width;
 Uint32 g_scene_height;
 
@@ -1132,6 +1097,25 @@ struct CaptureSlot
      * a read in any other frame may be something else sharing the block (see
      * IsVideoTex0()). */
     unsigned long long written_frame = 0;
+
+    /* For the pictures between two ticks (ReiPan_RendererBeginRepeat).  A tick
+     * reads what the one before it left in a slot and then writes its own, so
+     * drawing that tick again needs both. */
+    struct Contents
+    {
+        SDL_GPUTexture *texture = nullptr;
+        Uint32 tex_w = 0;
+        Uint32 tex_h = 0;
+        bool valid = false;
+        uint64_t capture_order = 0;
+        unsigned long long written_frame = 0;
+    };
+    Contents start;             /* before the tick's first write, once there is one */
+    Contents result;            /* the tick's own, while it is being drawn again */
+    std::vector<Contents> spare;    /* textures nothing needs */
+    unsigned long long written_tick = 0;    /* g_slot_tick of that write */
+    bool repeated = false;      /* `result` is set */
+    bool written_again = false; /* written since then */
 };
 
 /* The live frame as drawn so far -- mechanism A's source, and the source of
@@ -1145,6 +1129,12 @@ const unsigned int kCaptureSrcLive = 0xFFFFFFFFu;
 std::vector<CaptureSlot> g_capture_slots;
 uint64_t g_capture_order;
 
+/* Which tick is being drawn, whether its slots are to be kept for drawing it
+ * again, and whether that is happening now. */
+unsigned long long g_slot_tick = 1;
+bool g_slot_keep;
+bool g_slot_repeat;
+
 /* One requested capture, in draw order: before replaying g_draws[draw_index],
  * copy `src_slot` -- or the live colour target, when it is -1 -- into
  * `dst_slot`.  Slot *indices*, not pointers: declaring a slot can reallocate
@@ -1154,7 +1144,11 @@ struct CapturePoint
     size_t draw_index;
     int dst_slot;
     int src_slot;
-    bool every_present = false;
+    /* `src_slot`'s texture when the copy was queued: a later write in the same
+     * frame can give the slot another (SlotWrite). */
+    SDL_GPUTexture *src_texture = nullptr;
+    Uint32 src_w = 0;
+    Uint32 src_h = 0;
     bool dither041 = false;
     /* Not a copy at all but the room glow's passes, run at the same break:
      * the index of its request in g_room_glow_requests, or -1.  The two slot
@@ -1248,153 +1242,23 @@ const SDL_GPUTextureFormat kScreenMirrorFormat =
     SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 SDL_GPUTextureFormat g_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
 bool g_frame_active;
-/*
- * What a presented frame needs out of the frame's upload stage.
- *
- * A repeated present -- the same draw list re-recorded through a reprojected
- * camera -- reuses the buffers the upload stage already filled instead of
- * filling them a second time, so its readiness flags have to outlive the upload
- * locals.  `valid` is what says an upload stage has run for the frame currently
- * queued; ReiPan_RendererBeginFrame() clears it along with the draw list.
- */
+/* What recording a frame needs to know of its upload stage.
+ * ReiPan_RendererBeginFrame() clears it along with the draw list. */
 struct FrameUploadState
 {
-    bool valid;
     bool vertices_uploaded;
     bool colours_ready;
     bool animated_vertices_ready;
 };
 
 FrameUploadState g_frame_upload;
-/*
- * Frame smoothing -- menu bar, Settings > Graphics > Frame smoothing.
- *
- * Additional presents of each logical frame, 0..3.  The game keeps simulating
- * at its own rate; these are the same frame put on screen again through a
- * camera interpolated toward it from the previous one.  With interpolation off
- * they are identity copies instead, which is the check that the renderer
- * survives a second record pass at all -- a separate question from what camera
- * an in-between should use.
- */
-int g_extra_presents;
-bool g_interpolate_presents = true;
+/* The frame being drawn is not to be shown. */
+bool g_drop_frame;
 /* The display's refresh rate, read on the window's thread. */
 std::atomic<float> g_display_refresh{60.0f};
 int g_refresh_poll;
-/* What recording one present costs the CPU, without the time spent waiting for
- * the swapchain, in performance-counter units; and that wait, summed over the
- * present in progress. */
-uint64_t g_present_cost;
-uint64_t g_acquire_ticks;
-/* Ticks left of asking for one in-between fewer, after the GPU missed one. */
-int g_present_backoff;
-/* PlanPresents()'s state: the presents a tick it has settled on, the ticks in a
- * row with room for one more, and how often of late there was not even room for
- * these. */
-int g_present_level = 1;
-int g_present_room_ticks;
-int g_present_strain;
-/*
- * How far the eye travelled between the previous logical frame's camera and
- * this one's, in world units; negative when there was no camera pair to
- * measure.
- *
- * This is the answer to "smoothing is on and I cannot see any difference".
- * Most of this game is fixed camera angles, and a camera that did not move
- * makes blend(N-1, N, t) equal to N for every t -- so every in-between is
- * byte-identical to the real frame and there is, correctly, nothing to see.
- * Zero here means working-as-intended, not broken; it is finder mode and
- * camera pans that have something to interpolate.
- */
-float g_camera_motion = -1.0f;
-/*
- * Geometry smoothing -- the second half of an in-between frame.
- *
- * A reprojected camera moves the eye; it does not move anything the eye is
- * looking at, so with the camera smoothed the remaining 30 Hz cue is whatever
- * the world itself was doing.  This blends that too, and it splits in two
- * because the engine puts an object's motion in one of two places:
- *
- *  - A rigidly bound block carries its motion in `model`, the bone or object
- *    coordinate gra3dSGD.c's GetHostRuntimeMeshTransform() hands over, and its
- *    vertices are constant in that space.  Blending the MATRIX moves it, and
- *    costs nothing beyond the mvp product the camera reprojection already does.
- *  - A skinned block has already had its bone pair folded into every vertex by
- *    CalcVertexBuffer(), so it arrives in world space with an identity `model`.
- *    Nothing but the VERTICES can move it, and moving them means re-uploading
- *    the streamed vertex buffer for each in-between.
- *
- * Both need to know that draw k of the previous logical frame is the same
- * geometry as draw k of this one, which the draw list does not say -- it is
- * rebuilt from scratch every frame. Streamed draws are paired in order with
- * bounded resynchronisation; resident meshes use their identity and transform.
- * Unmatched or discontinuous geometry keeps the current frame's data.
- */
-bool g_interpolate_geometry = true;
-
-/* Shape and resource identity; streamed offsets may change between frames. */
-struct GeometryDrawKey
-{
-    Uint32 first_vertex;
-    Uint32 vertex_count;
-    const void *texture;
-    const void *mesh;
-    unsigned int flags;
-
-    bool SameShape(const GeometryDrawKey &other) const
-    {
-        return vertex_count == other.vertex_count &&
-               texture == other.texture && mesh == other.mesh &&
-               flags == other.flags &&
-               (mesh == nullptr || first_vertex == other.first_vertex);
-    }
-};
-
-struct GeometrySnapshotDraw
-{
-    GeometryDrawKey key;
-    float model[16];
-    bool clipped;
-    /* The streamed draw's source (DrawCommand::stream_source), and which of
-     * this frame's draws of that source it is, counting from 0. */
-    const void *source;
-    uint32_t occurrence;
-};
-
-/* The previous logical frame, and the one being presented.  Swapped at the end
- * of every frame that produced a usable snapshot. */
-std::vector<GeometrySnapshotDraw> g_geo_prev_draws;
-std::vector<GeometrySnapshotDraw> g_geo_curr_draws;
-/* Four floats per vertex, indexed the same way g_vertices is.  The current
- * frame's copy exists because the blend writes into g_vertices in place: the
- * present that lands on the simulation tick restores the true positions out of
- * here rather than trusting `a + (b - a) * 1.0f` to be exactly `b`. */
-std::vector<float> g_geo_prev_positions;
-std::vector<float> g_geo_curr_positions;
-/* Per current draw, its corresponding previous draw, or -1. */
-std::vector<int32_t> g_geo_pairs;
-/* Per current draw, for a streamed draw that found no partner: the motion
- * over the tick of the paired vertices around it, which it borrows as one
- * piece (BorrowGeometryMotion()); `valid` false when there is none. */
-struct GeometryBorrowedMotion
-{
-    bool valid;
-    float move[3];
-};
-std::vector<GeometryBorrowedMotion> g_geo_borrowed;
-size_t g_geo_paired;
-/* This frame's snapshot is complete and may become the next frame's previous. */
-bool g_geo_snapshot_valid;
-/* Vertex blending specifically is safe -- there is a previous position buffer
- * and nothing has invalidated the vertex indices since it was taken. */
-bool g_geo_vertices_valid;
-/*
- * Share of the frame's 3D draws that actually blend, or negative when geometry
- * smoothing had nothing to work with.  Same job `g_camera_motion` does for the
- * camera half: it is what distinguishes "off", "on with nothing to show" and
- * "on and working" without setting up a test.
- */
-float g_geometry_coverage = -1.0f;
+/* Time spent waiting for the swapchain, in performance-counter units. */
+uint64_t g_display_wait_ticks;
 bool g_renderer_initialized;
 bool g_mesh_cache_available;
 int g_lighting_mode = REIPAN_LIGHTING_VERTEX;
@@ -1538,16 +1402,6 @@ float g_3d_view_projection[16];
 bool g_3d_camera_valid;
 
 /*
- * The 3D camera as it stood at the end of the previous logical frame, latched
- * by BeginFrame before the game installs this frame's.  It is the other
- * endpoint frame-rate decoupling interpolates from -- see
- * ReiPan_RendererBlendCameraFromPrevious().
- */
-float g_prev_3d_view[16];
-float g_prev_3d_projection[16];
-bool g_prev_3d_camera_valid;
-
-/*
  * Live GS fog state, in the form the shader consumes: (fMin, fMax, FA, FB)
  * and FOGCOL, both already divided by 255 so MikuPanApplyGsFog() can work in
  * its own 0..1 space.  ReiPan_RendererSetFog() is the only writer.
@@ -1648,75 +1502,6 @@ unsigned int g_gs_2d_z = 0xffffffu;
  * as depth-less as it was before any of this existed.
  */
 bool g_gs_2d_depth_armed;
-/*
- * The world point the screen-space draws being queued belong to, between
- * ReiPan_RendererBeginAnchor() and ReiPan_RendererEndAnchor(): its clip
- * position, z rebuilt with the meshes' reversed depth row, how far the draws
- * move for a step of it, and the view-projection of the camera that put it
- * there.  A span rather than one-shot because a halo is two quads; BeginFrame()
- * closes one left open.
- */
-bool g_quad_anchor_armed;
-float g_quad_anchor[4];
-float g_quad_anchor_gain;
-float g_quad_anchor_view_projection[16];
-int g_quad_anchor_camera = -1;
-/* The same for the scissor box, between ReiPan_RendererBeginScissorAnchor()
- * and EndScissorAnchor() (DrawCommand::scissor_follow). */
-bool g_scissor_anchor_armed;
-float g_scissor_anchor[4];
-int g_scissor_anchor_camera = -1;
-/*
- * Every camera the frame's draws were placed through, in the order the frame
- * first installed them (ReiPan_RendererSet3DViewProjection()), and which one
- * is live.  Usually one: the room's.  gra3dMirror.c draws the room again
- * through a reflected view with its near plane on the mirror, and the shadow
- * pass swaps in a camera and back.
- *
- * The frame's own camera is the one live as the frame ends
- * (g_frame_final_camera, sealed by SealCameraFollow()), which is the camera
- * frame smoothing blends toward.  A draw placed through any other is re-aimed
- * by the same relation it had to the frame's -- see PresentCameraMatrix().
- * -1 means none, or a frame that installed more cameras than this holds.
- */
-struct FrameCamera
-{
-    float view[16];
-    float projection[16];
-    float view_projection[16];
-};
-constexpr int kMaxFrameCameras = 16;
-FrameCamera g_frame_cameras[kMaxFrameCameras];
-int g_frame_camera_count;
-int g_frame_camera = -1;
-int g_frame_final_camera = -1;
-/*
- * The sky's camera, for the draws effect_oth.c's EffSoraDrawSub() tags
- * CAMERA_FOLLOW_SKY.
- *
- * The sky is not projected through the scene's camera.  It is a grid on a
- * camera-centred plane, turned by the camera's yaw and pitch and projected
- * through a fixed-FOV view->screen matrix of its own (EffSoraDraw()).  So an
- * in-between camera is followed by turning the sky's camera by however far the
- * scene's has turned.
- *
- * `to_screen` takes a world-aligned direction to homogeneous final NDC,
- * (x w, y w, w), under the frame's sky camera: its rotation, its view->screen,
- * then GS pixels -> 640x448 frame -> the window fit
- * (ApplyOriginalAspectToVertices()).  `from_screen` is the inverse.  `view` is
- * the scene camera's rotation as the frame ends, sealed by EndFrame
- * (SealCameraFollow()) -- the sky is drawn before the frame's camera need be
- * final.
- */
-struct SkyFollow
-{
-    bool valid;
-    double to_screen[9];
-    double from_screen[9];
-    float view[9];
-};
-SkyFollow g_sky_follow;
-bool g_sky_layer_armed;
 bool g_dbg_no_2d_depth;
 GsScissor g_gs_scissor = {0, 0, kLogicalWidth - 1, kLogicalHeight - 1};
 
@@ -1852,317 +1637,6 @@ void ApplyMatrixRowVector(float *out, const float *v, const float *m)
     }
 }
 
-/* The inverse of any invertible 4x4, row-major, all in double -- for the
- * perspective view-projections camera following has to undo.  Gauss-Jordan
- * with partial pivoting.  False for a singular matrix. */
-bool InvertMatrix4(const double *m, double *out)
-{
-    double a[4][8];
-
-    for (int row = 0; row < 4; row++)
-    {
-        for (int col = 0; col < 4; col++)
-        {
-            a[row][col] = m[row * 4 + col];
-            a[row][col + 4] = row == col ? 1.0 : 0.0;
-        }
-    }
-
-    for (int col = 0; col < 4; col++)
-    {
-        int pivot = col;
-        for (int row = col + 1; row < 4; row++)
-        {
-            if (std::fabs(a[row][col]) > std::fabs(a[pivot][col]))
-            {
-                pivot = row;
-            }
-        }
-        if (!(std::fabs(a[pivot][col]) > 0.0))
-        {
-            return false;
-        }
-        if (pivot != col)
-        {
-            for (int k = 0; k < 8; k++)
-            {
-                std::swap(a[pivot][k], a[col][k]);
-            }
-        }
-
-        const double scale = 1.0 / a[col][col];
-        for (int k = 0; k < 8; k++)
-        {
-            a[col][k] *= scale;
-        }
-        for (int row = 0; row < 4; row++)
-        {
-            const double factor = a[row][col];
-            if (row == col || factor == 0.0)
-            {
-                continue;
-            }
-            for (int k = 0; k < 8; k++)
-            {
-                a[row][k] -= factor * a[col][k];
-            }
-        }
-    }
-
-    for (int row = 0; row < 4; row++)
-    {
-        for (int col = 0; col < 4; col++)
-        {
-            out[row * 4 + col] = a[row][col + 4];
-        }
-    }
-    return true;
-}
-
-/* 3x3 helpers, row-major, in double: out = a x b, and the inverse.  The
- * product may write over either operand. */
-void MulMatrix3(double *out, const double *a, const double *b)
-{
-    double r[9];
-
-    for (int row = 0; row < 3; row++)
-    {
-        for (int col = 0; col < 3; col++)
-        {
-            r[row * 3 + col] = a[row * 3 + 0] * b[0 * 3 + col] +
-                               a[row * 3 + 1] * b[1 * 3 + col] +
-                               a[row * 3 + 2] * b[2 * 3 + col];
-        }
-    }
-    std::memcpy(out, r, sizeof(r));
-}
-
-bool InvertMatrix3(const double *m, double *out)
-{
-    const double c00 = m[4] * m[8] - m[5] * m[7];
-    const double c01 = m[5] * m[6] - m[3] * m[8];
-    const double c02 = m[3] * m[7] - m[4] * m[6];
-    const double det = m[0] * c00 + m[1] * c01 + m[2] * c02;
-
-    if (!(std::fabs(det) > 0.0) || !std::isfinite(det))
-    {
-        return false;
-    }
-    const double s = 1.0 / det;
-    out[0] = c00 * s;
-    out[1] = (m[2] * m[7] - m[1] * m[8]) * s;
-    out[2] = (m[1] * m[5] - m[2] * m[4]) * s;
-    out[3] = c01 * s;
-    out[4] = (m[0] * m[8] - m[2] * m[6]) * s;
-    out[5] = (m[2] * m[3] - m[0] * m[5]) * s;
-    out[6] = c02 * s;
-    out[7] = (m[1] * m[6] - m[0] * m[7]) * s;
-    out[8] = (m[0] * m[4] - m[1] * m[3]) * s;
-    return true;
-}
-
-/* ------------------------------------------------------------------------
- *  Camera blending, for frame-rate decoupling.
- *
- *  Everything here is in this file's row-vector convention (p' = p * M, see
- *  ApplyMatrixRowVector): the rotation is the upper-left 3x3 with the basis
- *  vectors in ROWS, and the translation is row 3.
- *
- *  A view matrix must not be blended element-wise.  Its 3x3 is a rotation, and
- *  the average of two rotation matrices is not one -- it shears and shrinks,
- *  which on a turning camera reads as the world breathing.  So the rotation
- *  goes through a quaternion slerp, and the translation is converted back to a
- *  camera position first: row 3 of a view matrix is -eye * R, not the eye, and
- *  lerping that instead swings the camera along an arc around the origin.
- * ---------------------------------------------------------------------- */
-
-/* Rotation 3x3 (rows) -> quaternion (x, y, z, w). */
-void RotationRowsToQuat(const float *m, float *q)
-{
-#define REIPAN_M(r, c) m[(r) * 4 + (c)]
-    const float trace = REIPAN_M(0, 0) + REIPAN_M(1, 1) + REIPAN_M(2, 2);
-
-    if (trace > 0.0f)
-    {
-        const float s = std::sqrt(trace + 1.0f) * 2.0f;   /* 4w */
-        q[3] = 0.25f * s;
-        q[0] = (REIPAN_M(1, 2) - REIPAN_M(2, 1)) / s;
-        q[1] = (REIPAN_M(2, 0) - REIPAN_M(0, 2)) / s;
-        q[2] = (REIPAN_M(0, 1) - REIPAN_M(1, 0)) / s;
-    }
-    else if (REIPAN_M(0, 0) > REIPAN_M(1, 1) &&
-             REIPAN_M(0, 0) > REIPAN_M(2, 2))
-    {
-        const float s = std::sqrt(1.0f + REIPAN_M(0, 0) - REIPAN_M(1, 1) -
-                                  REIPAN_M(2, 2)) * 2.0f;  /* 4x */
-        q[3] = (REIPAN_M(1, 2) - REIPAN_M(2, 1)) / s;
-        q[0] = 0.25f * s;
-        q[1] = (REIPAN_M(0, 1) + REIPAN_M(1, 0)) / s;
-        q[2] = (REIPAN_M(0, 2) + REIPAN_M(2, 0)) / s;
-    }
-    else if (REIPAN_M(1, 1) > REIPAN_M(2, 2))
-    {
-        const float s = std::sqrt(1.0f + REIPAN_M(1, 1) - REIPAN_M(0, 0) -
-                                  REIPAN_M(2, 2)) * 2.0f;  /* 4y */
-        q[3] = (REIPAN_M(2, 0) - REIPAN_M(0, 2)) / s;
-        q[0] = (REIPAN_M(0, 1) + REIPAN_M(1, 0)) / s;
-        q[1] = 0.25f * s;
-        q[2] = (REIPAN_M(1, 2) + REIPAN_M(2, 1)) / s;
-    }
-    else
-    {
-        const float s = std::sqrt(1.0f + REIPAN_M(2, 2) - REIPAN_M(0, 0) -
-                                  REIPAN_M(1, 1)) * 2.0f;  /* 4z */
-        q[3] = (REIPAN_M(0, 1) - REIPAN_M(1, 0)) / s;
-        q[0] = (REIPAN_M(0, 2) + REIPAN_M(2, 0)) / s;
-        q[1] = (REIPAN_M(1, 2) + REIPAN_M(2, 1)) / s;
-        q[2] = 0.25f * s;
-    }
-#undef REIPAN_M
-}
-
-/* Quaternion -> rotation 3x3 (rows), written into the upper-left of `m`.
- * The exact inverse of RotationRowsToQuat; the two must stay a pair. */
-void QuatToRotationRows(const float *q, float *m)
-{
-    const float x = q[0];
-    const float y = q[1];
-    const float z = q[2];
-    const float w = q[3];
-
-    m[0] = 1.0f - 2.0f * (y * y + z * z);
-    m[1] = 2.0f * (x * y + w * z);
-    m[2] = 2.0f * (x * z - w * y);
-
-    m[4] = 2.0f * (x * y - w * z);
-    m[5] = 1.0f - 2.0f * (x * x + z * z);
-    m[6] = 2.0f * (y * z + w * x);
-
-    m[8] = 2.0f * (x * z + w * y);
-    m[9] = 2.0f * (y * z - w * x);
-    m[10] = 1.0f - 2.0f * (x * x + y * y);
-}
-
-void SlerpQuat(const float *a, const float *b, float t, float *out)
-{
-    float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    float sign = 1.0f;
-
-    /* q and -q are the same orientation; take the short way round. */
-    if (dot < 0.0f)
-    {
-        dot = -dot;
-        sign = -1.0f;
-    }
-
-    float wa;
-    float wb;
-    if (dot > 0.9995f)
-    {
-        /* Near-parallel: sin(theta) underflows, and a straight lerp is within
-         * float precision of the arc anyway. */
-        wa = 1.0f - t;
-        wb = t;
-    }
-    else
-    {
-        const float theta = std::acos(dot);
-        const float inv_sin = 1.0f / std::sin(theta);
-        wa = std::sin((1.0f - t) * theta) * inv_sin;
-        wb = std::sin(t * theta) * inv_sin;
-    }
-    wb *= sign;
-
-    float len2 = 0.0f;
-    for (int i = 0; i < 4; i++)
-    {
-        out[i] = a[i] * wa + b[i] * wb;
-        len2 += out[i] * out[i];
-    }
-
-    if (len2 > 0.0f && std::isfinite(len2))
-    {
-        const float inv = 1.0f / std::sqrt(len2);
-        for (int i = 0; i < 4; i++)
-        {
-            out[i] *= inv;
-        }
-    }
-    else
-    {
-        out[0] = out[1] = out[2] = 0.0f;
-        out[3] = 1.0f;
-    }
-}
-
-/* Row 3 of a view matrix is -eye * R.  Recover eye = -(row j of R) . t.
- *
- * In double: a room camera sits a few thousand units out, where a float carries
- * about 2.4e-4 of absolute resolution, and this value is immediately fed back
- * through the same product to rebuild the row.  Accumulating in float made the
- * round trip lose ~1e-3 units even at t == 0.  This runs once per presented
- * frame, not once per draw, so the width is free. */
-void ViewMatrixEye(const float *view, double *eye)
-{
-    for (int j = 0; j < 3; j++)
-    {
-        eye[j] = -((double)view[12] * (double)view[j * 4 + 0] +
-                   (double)view[13] * (double)view[j * 4 + 1] +
-                   (double)view[14] * (double)view[j * 4 + 2]);
-    }
-}
-
-/* Blend two view matrices: slerp the orientation, lerp the eye, recompose. */
-void BlendViewMatrix(const float *a, const float *b, float t, float *out)
-{
-    /* The endpoints are the inputs.  Worth short-circuiting for its own sake --
-     * a presented frame that lands exactly on a simulation tick must be
-     * bit-identical to the undecoupled one, or the seam shows. */
-    if (t <= 0.0f)
-    {
-        std::memcpy(out, a, sizeof(float) * 16);
-        return;
-    }
-    if (t >= 1.0f)
-    {
-        std::memcpy(out, b, sizeof(float) * 16);
-        return;
-    }
-
-    float qa[4];
-    float qb[4];
-    float q[4];
-    double eye_a[3];
-    double eye_b[3];
-    double eye[3];
-
-    RotationRowsToQuat(a, qa);
-    RotationRowsToQuat(b, qb);
-    SlerpQuat(qa, qb, t, q);
-
-    ViewMatrixEye(a, eye_a);
-    ViewMatrixEye(b, eye_b);
-    for (int i = 0; i < 3; i++)
-    {
-        eye[i] = eye_a[i] + (eye_b[i] - eye_a[i]) * (double)t;
-    }
-
-    std::memset(out, 0, sizeof(float) * 16);
-    QuatToRotationRows(q, out);
-
-    /* t = -eye * R, with R the rotation just written. */
-    for (int col = 0; col < 3; col++)
-    {
-        out[12 + col] = (float)-(eye[0] * (double)out[col] +
-                                 eye[1] * (double)out[4 + col] +
-                                 eye[2] * (double)out[8 + col]);
-    }
-
-    /* The fourth column of a view matrix is (0,0,0,1); memset laid down the
-     * zeroes, so only the corner is left. */
-    out[15] = 1.0f;
-}
-
 float Normalize3(float *out, const float *value)
 {
     const float length2 = value[0] * value[0] + value[1] * value[1] +
@@ -2182,121 +1656,6 @@ float Normalize3(float *out, const float *value)
 float Dot3(const float *a, const float *b)
 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-/*
- * Beyond this much rotation in one tick the pair is treated as a cut and the
- * frame's own matrix is used unblended.  A quaternion dot is cos(theta/2), so
- * 0.7071 is 90 degrees -- generous for anything the animation system produces
- * and short of 180, where the slerp arc stops being defined at all.
- */
-constexpr float kGeometryMaxTickRotationCos = 0.70710678f;
-
-/*
- * Blend two object transforms.
- *
- * Not the same problem as BlendViewMatrix, and not solvable with it.  Row 3 of
- * a local->world matrix IS the position, so the translation lerps directly and
- * there is no eye to recover.  What it carries that a view matrix does not is
- * SCALE -- MapGeom.h's MapGeomSetScaleMatrix() writes one and gra3dSGD.c's
- * _CalcWeightedLocalWorldMatrix() exists to normalise it back out -- and
- * lerping a scaled rotation element-wise shears it exactly as it would a
- * camera's.  So each row is split into a length and a direction, the directions
- * go through the same quaternion slerp the camera uses, and the lengths lerp on
- * their own.
- *
- * Returns false when the pair cannot be blended, and the caller then uses the
- * frame's own matrix -- which for that draw is increment 3's behaviour, so the
- * failure mode is invisible rather than wrong.  Four reasons: a degenerate row
- * (no direction to slerp), a mirrored basis (the quaternion extraction assumes
- * a right-handed one), a non-affine matrix, and a rotation big enough to be a
- * cut.
- */
-bool BlendModelMatrix(const float *a, const float *b, float t, float *out)
-{
-    if (t <= 0.0f)
-    {
-        std::memcpy(out, a, sizeof(float) * 16);
-        return true;
-    }
-    if (t >= 1.0f)
-    {
-        std::memcpy(out, b, sizeof(float) * 16);
-        return true;
-    }
-
-    /* Affine only.  Nothing in the engine hands a 3D draw a projective local
-     * transform, and the decomposition below has no meaning for one. */
-    if (a[3] != 0.0f || a[7] != 0.0f || a[11] != 0.0f || a[15] != 1.0f ||
-        b[3] != 0.0f || b[7] != 0.0f || b[11] != 0.0f || b[15] != 1.0f)
-    {
-        return false;
-    }
-
-    float basis_a[16];
-    float basis_b[16];
-    float scale_a[3];
-    float scale_b[3];
-
-    std::memset(basis_a, 0, sizeof(basis_a));
-    std::memset(basis_b, 0, sizeof(basis_b));
-    for (int row = 0; row < 3; row++)
-    {
-        scale_a[row] = Normalize3(&basis_a[row * 4], &a[row * 4]);
-        scale_b[row] = Normalize3(&basis_b[row * 4], &b[row * 4]);
-        if (scale_a[row] <= 0.0f || scale_b[row] <= 0.0f)
-        {
-            return false;
-        }
-    }
-
-    /* Right-handed and orthogonal, or the quaternion round trip is not the
-     * identity it is being used as.  The cross-product test covers both: for
-     * an orthonormal right-handed basis row0 x row1 is row2 exactly. */
-    const float *bases[2] = {basis_a, basis_b};
-    for (int which = 0; which < 2; which++)
-    {
-        const float *basis = bases[which];
-        const float cross[3] = {
-            basis[1] * basis[6] - basis[2] * basis[5],
-            basis[2] * basis[4] - basis[0] * basis[6],
-            basis[0] * basis[5] - basis[1] * basis[4],
-        };
-        if (Dot3(cross, &basis[8]) < 0.99f)
-        {
-            return false;
-        }
-    }
-
-    float quat_a[4];
-    float quat_b[4];
-    float quat[4];
-    RotationRowsToQuat(basis_a, quat_a);
-    RotationRowsToQuat(basis_b, quat_b);
-
-    const float dot = quat_a[0] * quat_b[0] + quat_a[1] * quat_b[1] +
-                      quat_a[2] * quat_b[2] + quat_a[3] * quat_b[3];
-    if (std::fabs(dot) < kGeometryMaxTickRotationCos)
-    {
-        return false;
-    }
-    SlerpQuat(quat_a, quat_b, t, quat);
-
-    std::memset(out, 0, sizeof(float) * 16);
-    QuatToRotationRows(quat, out);
-    for (int row = 0; row < 3; row++)
-    {
-        const float scale = scale_a[row] + (scale_b[row] - scale_a[row]) * t;
-        out[row * 4 + 0] *= scale;
-        out[row * 4 + 1] *= scale;
-        out[row * 4 + 2] *= scale;
-    }
-    out[12] = a[12] + (b[12] - a[12]) * t;
-    out[13] = a[13] + (b[13] - a[13]) * t;
-    out[14] = a[14] + (b[14] - a[14]) * t;
-    out[15] = 1.0f;
-
-    return MatrixIsFinite(out);
 }
 
 void AddLightRgb(float *result, const float *colour, float scale)
@@ -6741,7 +6100,8 @@ bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height, bool only_missing)
     bool all_ready = true;
     for (CaptureSlot &slot : g_capture_slots)
     {
-        if (only_missing && slot.texture != nullptr)
+        /* Drawing a tick again shares textures with what it goes back to. */
+        if ((only_missing || g_slot_repeat) && slot.texture != nullptr)
         {
             continue;
         }
@@ -6800,6 +6160,105 @@ bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height, bool only_missing)
         slot.tex_h = want_h;
     }
     return all_ready;
+}
+
+CaptureSlot::Contents SlotContents(const CaptureSlot &slot)
+{
+    return {slot.texture, slot.tex_w, slot.tex_h, slot.valid, slot.capture_order,
+            slot.written_frame};
+}
+
+void SetSlotContents(CaptureSlot &slot, const CaptureSlot::Contents &from)
+{
+    slot.texture = from.texture;
+    slot.tex_w = from.tex_w;
+    slot.tex_h = from.tex_h;
+    slot.valid = from.valid;
+    slot.capture_order = from.capture_order;
+    slot.written_frame = from.written_frame;
+}
+
+/*
+ * A capture or a work frame is about to replace everything in a slot.  When the
+ * tick may be drawn again, the first of these in a tick, and in each drawing
+ * after it, goes into another texture, so that nothing still needed is lost.
+ * No pixels are copied.  Call it once the slot has a texture.
+ */
+void SlotWrite(int index)
+{
+    CaptureSlot &slot = g_capture_slots[(size_t)index];
+    /* The host's own slots are always written just before they are read. */
+    if (!g_slot_keep || slot.addr >= kCaptureAddrDither)
+    {
+        return;
+    }
+    if (g_slot_repeat ? !slot.repeated || slot.written_again
+                      : slot.written_tick == g_slot_tick)
+    {
+        return;
+    }
+
+    CaptureSlot::Contents fresh;
+    while (fresh.texture == nullptr && !slot.spare.empty())
+    {
+        fresh = slot.spare.back();
+        slot.spare.pop_back();
+        if (fresh.tex_w != slot.tex_w || fresh.tex_h != slot.tex_h)
+        {
+            SDL_ReleaseGPUTexture(g_device, fresh.texture);
+            fresh = {};
+        }
+    }
+    if (fresh.texture == nullptr)
+    {
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = g_scene_format;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                     SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.width = slot.tex_w;
+        info.height = slot.tex_h;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        fresh.texture = SDL_CreateGPUTexture(g_device, &info);
+        if (fresh.texture == nullptr)
+        {
+            LogSdlError("SDL_CreateGPUTexture(kept GS capture)");
+            return;
+        }
+    }
+
+    if (g_slot_repeat)
+    {
+        slot.written_again = true;
+    }
+    else
+    {
+        if (slot.start.texture != nullptr)
+        {
+            slot.spare.push_back(slot.start);
+        }
+        slot.start = SlotContents(slot);
+        slot.written_tick = g_slot_tick;
+    }
+    slot.texture = fresh.texture;
+}
+
+/* The tick's drawing is not shown, so none of its captures are taken: the
+ * slots hold what they did before it. */
+void ForgetSlotWrites()
+{
+    for (CaptureSlot &slot : g_capture_slots)
+    {
+        if (slot.written_tick == g_slot_tick)
+        {
+            slot.spare.push_back(SlotContents(slot));
+            SetSlotContents(slot, slot.start);
+            slot.start = {};
+            slot.written_tick = 0;
+        }
+    }
 }
 
 /*
@@ -6909,18 +6368,9 @@ bool RecordGsCapture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *live,
     Uint32 source_h = live_h;
     if (point.src_slot >= 0)
     {
-        if ((size_t)point.src_slot >= g_capture_slots.size())
-        {
-            return false;
-        }
-        const CaptureSlot &src = g_capture_slots[(size_t)point.src_slot];
-        if (src.texture == nullptr || !src.valid)
-        {
-            return false;
-        }
-        source = src.texture;
-        source_w = src.tex_w;
-        source_h = src.tex_h;
+        source = point.src_texture;
+        source_w = point.src_w;
+        source_h = point.src_h;
     }
 
     if (source == nullptr || source_w == 0 || source_h == 0)
@@ -6942,6 +6392,116 @@ bool RecordGsCapture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *live,
 
     dst->valid = true;
     return true;
+}
+
+/* `texture` as one that holds a whole frame of this size.  `tick` says whose it
+ * holds, so a new one clears that. */
+bool EnsureKeptPicture(SDL_GPUTexture *&texture, Uint32 &has_width,
+                       Uint32 &has_height, unsigned long long &tick,
+                       Uint32 width, Uint32 height)
+{
+    if (texture != nullptr && has_width == width && has_height == height)
+    {
+        return true;
+    }
+    if (width == 0 || height == 0)
+    {
+        return false;
+    }
+    if (texture != nullptr)
+    {
+        SDL_ReleaseGPUTexture(g_device, texture);
+    }
+    tick = 0;
+    has_width = width;
+    has_height = height;
+
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = g_scene_format;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                 SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = width;
+    info.height = height;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    texture = SDL_CreateGPUTexture(g_device, &info);
+    if (texture == nullptr)
+    {
+        LogSdlError("SDL_CreateGPUTexture(kept picture)");
+        return false;
+    }
+    return true;
+}
+
+bool EnsurePriorTexture(Uint32 width, Uint32 height)
+{
+    if (g_prior_queued &&
+        (g_prior_width != width || g_prior_height != height))
+    {
+        return false;
+    }
+    return EnsureKeptPicture(g_prior_texture, g_prior_width, g_prior_height,
+                             g_prior_tick, width, height);
+}
+
+void CopyPicture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *from,
+                 SDL_GPUTexture *to, Uint32 width, Uint32 height)
+{
+    SDL_GPUBlitInfo blit{};
+    blit.source.texture = from;
+    blit.source.w = width;
+    blit.source.h = height;
+    blit.destination.texture = to;
+    blit.destination.w = width;
+    blit.destination.h = height;
+    blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    blit.filter = SDL_GPU_FILTER_NEAREST;
+    SDL_BlitGPUTexture(cmd, &blit);
+}
+
+/* See g_prior_texture.  Before anything of the frame is recorded. */
+void CarryPriorPicture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *scene,
+                       Uint32 width, Uint32 height)
+{
+    if (!g_slot_keep || scene == nullptr)
+    {
+        return;
+    }
+    if (g_slot_repeat && g_own_tick != g_slot_tick &&
+        EnsureKeptPicture(g_own_texture, g_own_width, g_own_height, g_own_tick,
+                          width, height))
+    {
+        CopyPicture(cmd, scene, g_own_texture, width, height);
+        g_own_tick = g_slot_tick;
+    }
+
+    bool read = false;
+    for (const CapturePoint &point : g_capture_points)
+    {
+        read |= point.draw_index == 0 && point.work_target == kWorkTargetNone;
+    }
+    if (!read)
+    {
+        return;
+    }
+
+    if (!EnsurePriorTexture(width, height))
+    {
+        return;
+    }
+    const bool have = g_prior_tick == g_slot_tick;
+    if (have && (g_slot_repeat || g_prior_put_back))
+    {
+        CopyPicture(cmd, g_prior_texture, scene, width, height);
+        g_prior_put_back = false;
+    }
+    else if (!have && !g_slot_repeat)
+    {
+        CopyPicture(cmd, scene, g_prior_texture, width, height);
+        g_prior_tick = g_slot_tick;
+    }
 }
 
 /* ------------------------------------------------------------------------
@@ -8633,1559 +8193,8 @@ void ApplyOriginalAspectToVertices()
     }
 }
 
-/* ------------------------------------------------------------------------
- *  Geometry smoothing
- *
- *  Everything here is per logical frame except ApplyGeometryVertexBlend(),
- *  which runs once per present.  See the state block at the top of the file
- *  for what the two halves -- model matrices and streamed vertices -- are for.
- * ---------------------------------------------------------------------- */
-
-/* `extra` is the clamped count the present loop will actually use, not the
- * setting: a snapshot costs a copy of every vertex position in the frame, and
- * there is no point paying for one when the field budget leaves no room for an
- * in-between to spend it on. */
-constexpr float kGeometryMaxTickJump = 200.0f;
-/* How far a vertex may stray from its draw's average motion over one tick, as
- * a share of the draw's size, before the draw is taken for a mispairing and
- * not blended (ApplyGeometryVertexBlend()); and a floor in world units, so a
- * draw of a few texels' size is not judged on rounding. */
-constexpr float kGeometryMaxIncoherence = 0.35f;
-constexpr float kGeometryMinIncoherence = 1.0f;
-/* The furthest, on average, a streamed draw's vertices may be from its
- * partner's over one tick, as a share of the draw's size, before the pairing
- * is taken for a different object (PairGeometryDraws()). */
-constexpr float kGeometryMaxPairMove = 0.6f;
-/* Never less than this in world units, though (Rei is about 27 tall): a small
- * piece of her -- an eyelid, the seam at an elbow -- moves with her whole body,
- * further in a tick than its own size when she runs, and judged by size alone
- * it went unpaired, drawn a tick ahead of the face or arm it sits on. */
-constexpr float kGeometryMinPairMove = 12.0f;
-/* How much closer, in mean squared distance, another candidate must be before
- * it is taken over the draw order's own (4: half the distance), and a slack in
- * squared world units so near-equal tiny costs do not flip. */
-constexpr double kGeometryPairSwitch = 4.0;
-constexpr double kGeometryPairSwitchSlack = 0.25;
-/* And never while the order's own partner is within 3 world units on average
- * (9, squared): her face turning with her head moves each patch about as far
- * as the next one, and the switch took the neighbour; a crossed leg or a
- * curtain's other light band is further than that. */
-constexpr double kGeometryPairSwitchMinCost = 9.0;
-/* How far, centre to centre, an unpaired streamed draw looks for a paired one
- * to borrow its motion from (BorrowGeometryMotion()). */
-constexpr float kGeometryBorrowRadius = 20.0f;
-/* The cell of the motion grid unpaired draws read their surroundings' motion
- * from, in world units. */
-constexpr float kGeometryBorrowCell = 2.5f;
-
-bool ModelJumped(const float *from, const float *to)
-{
-    const float dx = to[12] - from[12];
-    const float dy = to[13] - from[13];
-    const float dz = to[14] - from[14];
-    return !(dx * dx + dy * dy + dz * dz <=
-             kGeometryMaxTickJump * kGeometryMaxTickJump);
-}
-
-bool GeometrySmoothingActive(int extra)
-{
-    return extra > 0 && g_interpolate_presents && g_interpolate_geometry;
-}
-
-unsigned int GeometryDrawFlags(const DrawCommand &draw)
-{
-    unsigned int flags = 0;
-    flags |= draw.transform_mesh ? 0x01u : 0u;
-    flags |= draw.indexed_mesh ? 0x02u : 0u;
-    flags |= draw.animated_mesh ? 0x04u : 0u;
-    flags |= draw.shadow_caster ? 0x08u : 0u;
-    flags |= draw.depth_test ? 0x10u : 0u;
-    flags |= draw.fragment_lighting ? 0x20u : 0u;
-    flags |= ((unsigned int)draw.source & 3u) << 6;
-    flags |= ((unsigned int)draw.blend_mode & 7u) << 8;
-    flags |= draw.resident_mesh ? 0x800u : 0u;
-    return flags;
-}
-
-/* A draw the blend may touch: any 3D mesh with a model matrix -- the test the
- * camera reprojection uses, shadow casters included.  A caster's vertices are
- * the same world-space skin as the draw it shadows, and the map is redrawn by
- * every present, so blending them keeps the shadow under the character; left
- * at the tick's own pose it stepped at the tick rate, a tick ahead of her.
- * (Reprojection still skips casters: their mvp is the light's; see
- * CasterTransformAt() for how a rigid one moves.)  Callers that touch vertices
- * also skip the indexed path -- an indexed draw's vertices live in the
- * mesh-cache buffers rather than g_vertices, and ConvertMeshDrawsToStreamed()
- * can move them mid-upload. */
-bool GeometryDrawIsEligible(const DrawCommand &draw)
-{
-    return draw.transform_mesh && !draw.shadow_caster;
-}
-
-void InvalidateGeometrySnapshot()
-{
-    g_geo_pairs.clear();
-    g_geo_borrowed.clear();
-    g_geo_paired = 0;
-    g_geo_snapshot_valid = false;
-    g_geo_vertices_valid = false;
-    g_geometry_coverage = -1.0f;
-}
-
-/* How far ahead in last frame's list a draw's partner is looked for: wide
- * enough for what comes and goes between two ticks -- a few effect sprites, a
- * room's merged units folding differently -- and it bounds the work at a few
- * tens of thousands of key compares a tick. */
-constexpr size_t kGeometryPairWindow = 64;
-/* And how far behind the expected place: a run the game drew in another
- * order this tick puts the partner just before it. */
-constexpr size_t kGeometryPairBehind = 16;
-
-float ModelTranslationDistance2(const float *a, const float *b)
-{
-    const float dx = a[12] - b[12];
-    const float dy = a[13] - b[13];
-    const float dz = a[14] - b[14];
-    return dx * dx + dy * dy + dz * dz;
-}
-
-/* The snapshot a resident-pairing comparison is about: an index into last
- * frame's list, or a draw of this one. */
-const GeometrySnapshotDraw &SnapshotOf(
-    const std::vector<GeometrySnapshotDraw> &prev, uint32_t index)
-{
-    return prev[index];
-}
-
-const GeometrySnapshotDraw &SnapshotOf(const std::vector<GeometrySnapshotDraw> &,
-                                       const GeometrySnapshotDraw &draw)
-{
-    return draw;
-}
-
-/*
- * Line this frame's 3D draws up with last frame's, into g_geo_pairs.
- *
- * Two kinds of draw, two rules.
- *
- * A streamed draw pairs in order: each takes the first draw of the same shape
- * at or after the last streamed pairing, looking no further than
- * kGeometryPairWindow ahead.  One with no partner in reach is new and pairs
- * with nothing, and the next resumes where the last pairing left off; draws of
- * last frame that were stepped over are gone.  Order is what keeps like-shaped
- * parts apart -- the two legs of one model are drawn in the same order every
- * tick -- so it decides; and a run of like-shaped draws that changed length
- * pairs not at all, since which member came or went cannot be told.
- *
- * A resident draw is one unit of a mesh placed by its matrix, and several
- * instances of one unit are separate objects the game may draw in a different
- * order each tick -- the furniture pass sorts by distance.  So it takes the
- * nearest unclaimed instance of its unit, in any order, and none past
- * kGeometryMaxTickJump.
- *
- * Either way a draw that appears or disappears costs its own blend and nobody
- * else's.  It used to be a prefix -- draw k with draw k while the keys, which
- * included the position in g_vertices, still agreed -- which stopped at the
- * first difference.  The room's merged resident units fold differently every
- * few ticks at the head of the list, and the candle's effect sprites come and
- * go between the characters' parts; each time, every draw behind them, Mio
- * included, was shown at the tick's own pose for the whole tick and then
- * snapped -- a 30 Hz step a second or so apart while she ran.  A pairing that
- * is wrong anyway is still caught where it would show, by the jump guards
- * (ModelJumped(), and the per-vertex test in ApplyGeometryVertexBlend()).
- */
-bool ResidentKeyLess(const GeometrySnapshotDraw &a, const GeometrySnapshotDraw &b)
-{
-    const std::less<const void *> before;
-    if (a.key.mesh != b.key.mesh)
-    {
-        return before(a.key.mesh, b.key.mesh);
-    }
-    if (a.key.first_vertex != b.key.first_vertex)
-    {
-        return a.key.first_vertex < b.key.first_vertex;
-    }
-    if (a.key.vertex_count != b.key.vertex_count)
-    {
-        return a.key.vertex_count < b.key.vertex_count;
-    }
-    if (a.key.texture != b.key.texture)
-    {
-        return before(a.key.texture, b.key.texture);
-    }
-    return a.key.flags < b.key.flags;
-}
-
-/*
- * What pairing streamed draw `curr` of this frame with `prev` of the last would
- * cost the blend: the mean squared distance between vertex k of one and vertex
- * k of the other, each placed by its own draw's model translation, and the
- * span of `curr` (the diagonal of its box) that the cost is judged against.
- * False when either span is not all inside its snapshot.
- */
-bool StreamedPairCost(const GeometrySnapshotDraw &curr,
-                      const GeometrySnapshotDraw &prev, double *cost,
-                      float *extent)
-{
-    const size_t count = curr.key.vertex_count;
-    const size_t curr_first = curr.key.first_vertex;
-    const size_t prev_first = prev.key.first_vertex;
-    if (count == 0 || count != prev.key.vertex_count ||
-        (curr_first + count) * 4u > g_geo_curr_positions.size() ||
-        (prev_first + count) * 4u > g_geo_prev_positions.size())
-    {
-        return false;
-    }
-    float lo[3] = {std::numeric_limits<float>::infinity(),
-                   std::numeric_limits<float>::infinity(),
-                   std::numeric_limits<float>::infinity()};
-    float hi[3] = {-lo[0], -lo[1], -lo[2]};
-    double sum = 0.0;
-    for (size_t k = 0; k < count; k++)
-    {
-        const float *a = &g_geo_curr_positions[(curr_first + k) * 4u];
-        const float *b = &g_geo_prev_positions[(prev_first + k) * 4u];
-        for (int c = 0; c < 3; c++)
-        {
-            const double d = ((double)a[c] + curr.model[12 + c]) -
-                             ((double)b[c] + prev.model[12 + c]);
-            sum += d * d;
-            lo[c] = std::min(lo[c], a[c]);
-            hi[c] = std::max(hi[c], a[c]);
-        }
-    }
-    float extent2 = 0.0f;
-    for (int c = 0; c < 3; c++)
-    {
-        extent2 += (hi[c] - lo[c]) * (hi[c] - lo[c]);
-    }
-    *cost = sum / (double)count;
-    *extent = std::sqrt(extent2);
-    return true;
-}
-
-void PairGeometryDraws()
-{
-    const std::vector<GeometrySnapshotDraw> &prev = g_geo_prev_draws;
-    const std::vector<GeometrySnapshotDraw> &curr = g_geo_curr_draws;
-    /* Last frame's draws of each kind, by index.  Scratch kept across ticks,
-     * so pairing allocates nothing once warm.  The streamed pass walks its
-     * own list: the window is counted in streamed draws, or a room's hundred
-     * resident units ahead of the characters would put them out of reach. */
-    thread_local std::vector<uint32_t> streamed;
-    thread_local std::vector<uint32_t> named;
-    thread_local std::vector<uint32_t> resident;
-    thread_local std::vector<char> taken;
-    try
-    {
-        g_geo_pairs.assign(curr.size(), -1);
-        taken.assign(prev.size(), 0);
-        streamed.clear();
-        named.clear();
-        resident.clear();
-        for (size_t k = 0; k < prev.size(); k++)
-        {
-            (prev[k].key.mesh != nullptr ? resident
-             : prev[k].source != nullptr ? named
-                                         : streamed)
-                .push_back((uint32_t)k);
-        }
-    }
-    catch (const std::bad_alloc &)
-    {
-        g_geo_pairs.clear();
-        return;
-    }
-
-    /*
-     * Streamed draws pair with the closest like-shaped draw of last frame,
-     * vertex for vertex -- not the first one found.  Shape alone does not tell
-     * a draw from its neighbours: her two legs, a row of curtain panels, the
-     * light falling through each half of a window.  Taking the first in order
-     * paired them crosswise whenever the game's sort changed their order, and
-     * the extra frame drew each one halfway to another: a leg vanishing, a
-     * bright slab across the curtain.  The look stays bounded around where the
-     * order says the partner should be, and a pair whose closest candidate is
-     * still further away than kGeometryMaxPairMove of the draw's own size is
-     * left unblended -- the draw came, went or changed, and has no partner.
-     */
-    /*
-     * A named streamed draw -- a character's skinned piece, whose SGD unit is
-     * at the same address every tick -- pairs with the draw of last frame
-     * that drew the same unit the same time, and with nothing else: the same
-     * vertices, whatever the game's sort did and however close the camera is.
-     * Guessing among her face's like-shaped patches by order and distance
-     * still took a neighbour with the camera against her face, and the extra
-     * frame tore it apart.  One whose triangles changed (SameShape()) is left
-     * unpaired and borrows its motion (BorrowGeometryMotion()).
-     */
-    const auto named_less = [&prev](uint32_t a, uint32_t b) {
-        return std::less<const void *>()(prev[a].source, prev[b].source) ||
-               (prev[a].source == prev[b].source &&
-                prev[a].occurrence < prev[b].occurrence);
-    };
-    std::sort(named.begin(), named.end(), named_less);
-    for (size_t i = 0; i < curr.size(); i++)
-    {
-        if (!GeometryDrawIsEligible(g_draws[i]) || curr[i].key.mesh != nullptr ||
-            curr[i].source == nullptr || curr[i].clipped)
-        {
-            continue;
-        }
-        const auto found = std::lower_bound(
-            named.begin(), named.end(), curr[i],
-            [&prev](uint32_t a, const GeometrySnapshotDraw &b) {
-                return std::less<const void *>()(prev[a].source, b.source) ||
-                       (prev[a].source == b.source &&
-                        prev[a].occurrence < b.occurrence);
-            });
-        if (found == named.end())
-        {
-            continue;
-        }
-        const GeometrySnapshotDraw &candidate = prev[*found];
-        if (candidate.source != curr[i].source ||
-            candidate.occurrence != curr[i].occurrence || candidate.clipped ||
-            taken[*found] || !candidate.key.SameShape(curr[i].key))
-        {
-            continue;
-        }
-        /* The same bound as a guessed pair: a unit drawn twice a frame in an
-         * order that changed, or a model remapped over the same address, is
-         * not the same piece moving. */
-        double cost = 0.0;
-        float extent = 0.0f;
-        if (!StreamedPairCost(curr[i], candidate, &cost, &extent))
-        {
-            continue;
-        }
-        const double limit = std::max((double)kGeometryMaxPairMove * extent,
-                                      (double)kGeometryMinPairMove);
-        if (!(cost <= limit * limit))
-        {
-            continue;
-        }
-        taken[*found] = 1;
-        g_geo_pairs[i] = (int32_t)*found;
-        g_geo_paired++;
-    }
-
-    size_t next = 0;
-    for (size_t i = 0; i < curr.size(); i++)
-    {
-        if (!GeometryDrawIsEligible(g_draws[i]) || curr[i].key.mesh != nullptr ||
-            curr[i].source != nullptr || curr[i].clipped)
-        {
-            continue;
-        }
-        const size_t begin = next > kGeometryPairBehind ? next - kGeometryPairBehind : 0;
-        const size_t end = std::min(streamed.size(), next + kGeometryPairWindow);
-        /* Two candidates: the first like-shaped one at or after the expected
-         * place -- the draw order's own answer, and right as long as the game
-         * keeps its order -- and the closest one anywhere in the look. */
-        size_t in_order = end;
-        double in_order_cost = 0.0;
-        float in_order_extent = 0.0f;
-        size_t closest = end;
-        double closest_cost = 0.0;
-        float closest_extent = 0.0f;
-        for (size_t k = begin; k < end; k++)
-        {
-            const GeometrySnapshotDraw &candidate = prev[streamed[k]];
-            if (taken[streamed[k]] || candidate.clipped ||
-                !candidate.key.SameShape(curr[i].key))
-            {
-                continue;
-            }
-            double cost = 0.0;
-            float extent = 0.0f;
-            if (!StreamedPairCost(curr[i], candidate, &cost, &extent))
-            {
-                continue;
-            }
-            if (k >= next && in_order == end)
-            {
-                in_order = k;
-                in_order_cost = cost;
-                in_order_extent = extent;
-            }
-            if (closest == end || cost < closest_cost)
-            {
-                closest = k;
-                closest_cost = cost;
-                closest_extent = extent;
-            }
-        }
-        /* The order's answer stands unless another is clearly closer -- at
-         * most half its distance.  Her face is many small like-shaped patches
-         * side by side, and walking she moves further in a tick than one patch
-         * is from the next: by distance alone each took its neighbour, and the
-         * extra frame tore her face apart.  Her legs, swapped in the sort, or
-         * two light bands across a curtain are far further apart than that. */
-        size_t found = in_order;
-        double found_cost = in_order_cost;
-        float found_extent = in_order_extent;
-        if (closest != end &&
-            (in_order == end ||
-             (in_order_cost > kGeometryPairSwitchMinCost &&
-              in_order_cost > kGeometryPairSwitch * closest_cost + kGeometryPairSwitchSlack)))
-        {
-            found = closest;
-            found_cost = closest_cost;
-            found_extent = closest_extent;
-        }
-        if (found == end)
-        {
-            continue;
-        }
-        const double limit =
-            std::max((double)kGeometryMaxPairMove * found_extent,
-                     (double)kGeometryMinPairMove);
-        if (!(found_cost <= limit * limit))
-        {
-            continue;
-        }
-        taken[streamed[found]] = 1;
-        g_geo_pairs[i] = (int32_t)streamed[found];
-        g_geo_paired++;
-        next = std::max(next, found + 1);
-    }
-
-    std::sort(resident.begin(), resident.end(), [&prev](uint32_t a, uint32_t b) {
-        return ResidentKeyLess(prev[a], prev[b]);
-    });
-    for (size_t i = 0; i < curr.size(); i++)
-    {
-        if (!GeometryDrawIsEligible(g_draws[i]) || curr[i].key.mesh == nullptr)
-        {
-            continue;
-        }
-        const auto range = std::equal_range(
-            resident.begin(), resident.end(), curr[i],
-            [&prev](const auto &a, const auto &b) {
-                return ResidentKeyLess(SnapshotOf(prev, a), SnapshotOf(prev, b));
-            });
-        float nearest = kGeometryMaxTickJump * kGeometryMaxTickJump;
-        int32_t found = -1;
-        for (auto it = range.first; it != range.second; ++it)
-        {
-            const float distance =
-                ModelTranslationDistance2(prev[*it].model, curr[i].model);
-            if (!taken[*it] && distance <= nearest)
-            {
-                nearest = distance;
-                found = (int32_t)*it;
-            }
-        }
-        if (found < 0)
-        {
-            continue;
-        }
-        taken[(size_t)found] = 1;
-        g_geo_pairs[i] = found;
-        g_geo_paired++;
-    }
-}
-
-/* The draw of last frame that draw `index` of this one blends from, or -1. */
-int32_t GeometryPairOf(size_t index)
-{
-    if (index >= g_geo_pairs.size())
-    {
-        return -1;
-    }
-    const int32_t pair = g_geo_pairs[index];
-    return pair >= 0 && (size_t)pair < g_geo_prev_draws.size() ? pair : -1;
-}
-
-/*
- * Record this frame's draw identities and vertex positions, and pair the draws
- * with the previous frame's (PairGeometryDraws()).
- *
- * Called once, before the first present of the frame.  It has to be before,
- * because the model blend feeds the very first reprojection -- and it can be,
- * because nothing between here and the upload stage touches g_draws except
- * ConvertMeshDrawsToStreamed(), which announces itself.
- */
-/*
- * A streamed draw with no partner -- one the game builds afresh each tick, its
- * vertex count changing (an outline or glow around her), or one the clip cut
- * into -- has nothing to blend from, and left where the tick put it, it rode
- * half a tick ahead of the body it wraps: a pale double around her head and
- * arm as she turned, her choker doubled, holes in her face with the camera
- * against it.
- *
- * So it travels, as one piece, with what is moving where it is: the motion of
- * the paired vertices in the same kGeometryBorrowCell cells as its own,
- * averaged over the draw.  One move for the whole draw keeps its triangles
- * whole -- moving each of its vertices with its own nearest neighbour tore a
- * clipped patch of her face apart where hair and cheek meet.  The cells are a
- * small open-addressed table holding only the cells the unpaired draws touch,
- * so the work is one lookup a vertex however many vertices crowd a cell (the
- * camera against her face put thousands in a few cells, and the frame took a
- * tenth of a second).  A draw that shares no cell with a paired vertex moves
- * with the nearest paired draw as a whole, centre to centre within
- * kGeometryBorrowRadius; failing that it stays where the tick put it.
- */
-void BorrowGeometryMotion()
-{
-    const std::vector<GeometrySnapshotDraw> &curr = g_geo_curr_draws;
-    const std::vector<GeometrySnapshotDraw> &prev = g_geo_prev_draws;
-    const std::vector<float> &cpos = g_geo_curr_positions;
-    const std::vector<float> &ppos = g_geo_prev_positions;
-    struct Mover
-    {
-        float centre[3];
-        float move[3];
-    };
-    struct Cell
-    {
-        int32_t x, y, z;
-        uint32_t count; /* paired vertices summed in; ~0u marks an empty slot */
-        float sum[3];
-    };
-    constexpr uint32_t kEmpty = ~0u;
-    constexpr size_t kMaxCells = (size_t)1 << 17;
-    thread_local std::vector<Mover> movers;
-    thread_local std::vector<size_t> loose;
-    thread_local std::vector<Cell> cells;
-    try
-    {
-        g_geo_borrowed.assign(curr.size(), GeometryBorrowedMotion{false, {0, 0, 0}});
-        movers.clear();
-        loose.clear();
-    }
-    catch (const std::bad_alloc &)
-    {
-        g_geo_borrowed.clear();
-        return;
-    }
-
-    const auto in_span = [](const std::vector<float> &positions,
-                            const GeometrySnapshotDraw &draw) {
-        const size_t first = draw.key.first_vertex;
-        const size_t count = draw.key.vertex_count;
-        return count != 0 && (first + count) * 4u <= positions.size();
-    };
-    const auto world = [](const std::vector<float> &positions,
-                          const GeometrySnapshotDraw &draw, size_t vertex,
-                          float out[3]) {
-        for (int c = 0; c < 3; c++)
-        {
-            out[c] = positions[vertex * 4u + (size_t)c] + draw.model[12 + c];
-        }
-    };
-    const auto cell_of = [](float v) {
-        const float scaled = std::floor(v / kGeometryBorrowCell);
-        /* Far-off or non-finite positions all land in one cell, which is
-         * harmless: they are never near her. */
-        return scaled >= -1.0e9f && scaled <= 1.0e9f ? (int32_t)scaled : INT32_MIN;
-    };
-    size_t mask = 0;
-    const auto find = [&](int32_t x, int32_t y, int32_t z, bool insert,
-                          bool *inserted = nullptr) -> Cell * {
-        size_t h = ((size_t)(uint32_t)x * 73856093u ^ (size_t)(uint32_t)y * 19349663u ^
-                    (size_t)(uint32_t)z * 83492791u) &
-                   mask;
-        for (size_t probe = 0; probe <= mask; probe++)
-        {
-            Cell &slot = cells[h];
-            if (slot.count == kEmpty)
-            {
-                if (!insert)
-                {
-                    return nullptr;
-                }
-                slot.x = x;
-                slot.y = y;
-                slot.z = z;
-                slot.count = 0;
-                slot.sum[0] = slot.sum[1] = slot.sum[2] = 0.0f;
-                if (inserted != nullptr)
-                {
-                    *inserted = true;
-                }
-                return &slot;
-            }
-            if (slot.x == x && slot.y == y && slot.z == z)
-            {
-                return &slot;
-            }
-            h = (h + 1) & mask;
-        }
-        return nullptr;
-    };
-
-    /* The unpaired draws, and how many vertices they hold. */
-    size_t loose_vertices = 0;
-    float loose_lo[3] = {std::numeric_limits<float>::infinity(),
-                         std::numeric_limits<float>::infinity(),
-                         std::numeric_limits<float>::infinity()};
-    float loose_hi[3] = {-loose_lo[0], -loose_lo[1], -loose_lo[2]};
-    for (size_t i = 0; i < curr.size() && i < g_draws.size(); i++)
-    {
-        if (GeometryPairOf(i) >= 0 || curr[i].key.mesh != nullptr ||
-            !GeometryDrawIsEligible(g_draws[i]) || !in_span(cpos, curr[i]))
-        {
-            continue;
-        }
-        try
-        {
-            loose.push_back(i);
-        }
-        catch (const std::bad_alloc &)
-        {
-            return;
-        }
-        loose_vertices += curr[i].key.vertex_count;
-    }
-    if (loose.empty())
-    {
-        return;
-    }
-
-    /* Their cells.  The table is kept at most half full; past kMaxCells / 2
-     * cells the rest of the unpaired vertices find no cell and their draws
-     * rest on the others, or on the nearest paired draw. */
-    size_t capacity = 1024;
-    while (capacity < loose_vertices * 2u && capacity < kMaxCells)
-    {
-        capacity <<= 1;
-    }
-    try
-    {
-        cells.assign(capacity, Cell{0, 0, 0, kEmpty, {0, 0, 0}});
-    }
-    catch (const std::bad_alloc &)
-    {
-        return;
-    }
-    mask = capacity - 1;
-    size_t used = 0;
-    for (size_t i : loose)
-    {
-        const size_t first = curr[i].key.first_vertex;
-        for (size_t v = first; v < first + curr[i].key.vertex_count && used < capacity / 2u;
-             v++)
-        {
-            float w[3];
-            world(cpos, curr[i], v, w);
-            for (int c = 0; c < 3; c++)
-            {
-                loose_lo[c] = std::min(loose_lo[c], w[c]);
-                loose_hi[c] = std::max(loose_hi[c], w[c]);
-            }
-            bool inserted = false;
-            find(cell_of(w[0]), cell_of(w[1]), cell_of(w[2]), true, &inserted);
-            if (inserted)
-            {
-                used++;
-            }
-        }
-    }
-
-    /* The paired draws: each one's motion as a whole, and the motion of its
-     * vertices summed into the unpaired draws' cells -- each vertex its own,
-     * or the whole draw's where its vertices did not move together and their
-     * own would mislead. */
-    for (size_t i = 0; i < curr.size() && i < g_draws.size(); i++)
-    {
-        const int32_t pair = GeometryPairOf(i);
-        if (pair < 0 || curr[i].key.mesh != nullptr ||
-            !GeometryDrawIsEligible(g_draws[i]) || !in_span(cpos, curr[i]) ||
-            !in_span(ppos, prev[(size_t)pair]))
-        {
-            continue;
-        }
-        const GeometrySnapshotDraw &before = prev[(size_t)pair];
-        const size_t first = curr[i].key.first_vertex;
-        const size_t prev_first = before.key.first_vertex;
-        const size_t count = curr[i].key.vertex_count;
-        double mean[3] = {0.0, 0.0, 0.0};
-        double centre[3] = {0.0, 0.0, 0.0};
-        float lo[3] = {std::numeric_limits<float>::infinity(),
-                       std::numeric_limits<float>::infinity(),
-                       std::numeric_limits<float>::infinity()};
-        float hi[3] = {-lo[0], -lo[1], -lo[2]};
-        for (size_t k = 0; k < count; k++)
-        {
-            float a[3], b[3];
-            world(cpos, curr[i], first + k, a);
-            world(ppos, before, prev_first + k, b);
-            for (int c = 0; c < 3; c++)
-            {
-                mean[c] += (double)a[c] - (double)b[c];
-                centre[c] += a[c];
-                lo[c] = std::min(lo[c], a[c]);
-                hi[c] = std::max(hi[c], a[c]);
-            }
-        }
-        Mover mover;
-        float extent2 = 0.0f;
-        for (int c = 0; c < 3; c++)
-        {
-            mean[c] /= (double)count;
-            mover.centre[c] = (float)(centre[c] / (double)count);
-            mover.move[c] = (float)mean[c];
-            extent2 += (hi[c] - lo[c]) * (hi[c] - lo[c]);
-        }
-        try
-        {
-            movers.push_back(mover);
-        }
-        catch (const std::bad_alloc &)
-        {
-            return;
-        }
-
-        bool near_loose = true;
-        for (int c = 0; c < 3 && near_loose; c++)
-        {
-            near_loose = lo[c] <= loose_hi[c] + kGeometryBorrowCell &&
-                         hi[c] >= loose_lo[c] - kGeometryBorrowCell;
-        }
-        if (!near_loose)
-        {
-            continue;
-        }
-        const float limit = std::max(kGeometryMaxIncoherence * std::sqrt(extent2),
-                                     kGeometryMinIncoherence);
-        bool coherent = true;
-        for (size_t k = 0; k < count && coherent; k++)
-        {
-            float a[3], b[3];
-            world(cpos, curr[i], first + k, a);
-            world(ppos, before, prev_first + k, b);
-            float d2 = 0.0f;
-            for (int c = 0; c < 3; c++)
-            {
-                const float d = (a[c] - b[c]) - (float)mean[c];
-                d2 += d * d;
-            }
-            coherent = d2 <= limit * limit;
-        }
-        for (size_t k = 0; k < count; k++)
-        {
-            float a[3];
-            world(cpos, curr[i], first + k, a);
-            Cell *slot = find(cell_of(a[0]), cell_of(a[1]), cell_of(a[2]), false);
-            if (slot == nullptr)
-            {
-                continue;
-            }
-            float b[3];
-            world(ppos, before, prev_first + k, b);
-            for (int c = 0; c < 3; c++)
-            {
-                slot->sum[c] += coherent ? a[c] - b[c] : (float)mean[c];
-            }
-            slot->count++;
-        }
-    }
-
-    for (size_t i : loose)
-    {
-        const GeometrySnapshotDraw &draw = curr[i];
-        const size_t first = draw.key.first_vertex;
-        const size_t count = draw.key.vertex_count;
-
-        /* The motion where its vertices are, each vertex weighing alike. */
-        double move[3] = {0.0, 0.0, 0.0};
-        double centre[3] = {0.0, 0.0, 0.0};
-        size_t found = 0;
-        for (size_t v = first; v < first + count; v++)
-        {
-            float w[3];
-            world(cpos, draw, v, w);
-            for (int c = 0; c < 3; c++)
-            {
-                centre[c] += w[c];
-            }
-            const Cell *slot = find(cell_of(w[0]), cell_of(w[1]), cell_of(w[2]), false);
-            if (slot == nullptr || slot->count == 0 || slot->count == kEmpty)
-            {
-                continue;
-            }
-            for (int c = 0; c < 3; c++)
-            {
-                move[c] += (double)slot->sum[c] / (double)slot->count;
-            }
-            found++;
-        }
-        GeometryBorrowedMotion &borrowed = g_geo_borrowed[i];
-        if (found != 0)
-        {
-            for (int c = 0; c < 3; c++)
-            {
-                borrowed.move[c] = (float)(move[c] / (double)found);
-            }
-            borrowed.valid = true;
-            continue;
-        }
-
-        /* Nothing paired shares a cell with it: the nearest paired draw. */
-        float mid[3];
-        for (int c = 0; c < 3; c++)
-        {
-            mid[c] = (float)(centre[c] / (double)count);
-        }
-        const Mover *whole = nullptr;
-        float best = kGeometryBorrowRadius * kGeometryBorrowRadius;
-        for (const Mover &mover : movers)
-        {
-            float d2 = 0.0f;
-            for (int c = 0; c < 3; c++)
-            {
-                const float d = mover.centre[c] - mid[c];
-                d2 += d * d;
-            }
-            if (d2 <= best)
-            {
-                best = d2;
-                whole = &mover;
-            }
-        }
-        if (whole != nullptr)
-        {
-            std::memcpy(borrowed.move, whole->move, sizeof(borrowed.move));
-            borrowed.valid = true;
-        }
-    }
-}
-
-void CaptureGeometrySnapshot(int extra)
-{
-    InvalidateGeometrySnapshot();
-    g_geo_curr_draws.clear();
-    g_geo_curr_positions.clear();
-
-    if (!GeometrySmoothingActive(extra) || g_draws.empty())
-    {
-        return;
-    }
-
-    try
-    {
-        g_geo_curr_draws.resize(g_draws.size());
-        g_geo_curr_positions.resize(g_vertices.size() * 4u);
-    }
-    catch (const std::bad_alloc &)
-    {
-        /* Smoothing is a luxury; a frame without it is the frame the game has
-         * always had.  Drop the snapshot rather than the frame. */
-        g_geo_curr_draws.clear();
-        g_geo_curr_positions.clear();
-        return;
-    }
-
-    thread_local std::unordered_map<const void *, uint32_t> occurrences;
-    occurrences.clear();
-    for (size_t i = 0; i < g_draws.size(); i++)
-    {
-        const DrawCommand &draw = g_draws[i];
-        GeometrySnapshotDraw &snapshot = g_geo_curr_draws[i];
-        snapshot.key.first_vertex =
-            draw.resident_mesh ? draw.first_index : draw.first_vertex;
-        snapshot.key.vertex_count =
-            draw.resident_mesh ? draw.index_count : draw.vertex_count;
-        snapshot.key.texture = draw.texture;
-        snapshot.key.mesh = draw.resident_mesh ? draw.resident.get() : nullptr;
-        snapshot.key.flags = GeometryDrawFlags(draw);
-        std::memcpy(snapshot.model, draw.model, sizeof(snapshot.model));
-        snapshot.clipped = draw.clipped;
-        snapshot.source = draw.resident_mesh ? nullptr : draw.stream_source;
-        snapshot.occurrence = 0;
-        if (snapshot.source != nullptr)
-        {
-            try
-            {
-                snapshot.occurrence = occurrences[snapshot.source]++;
-            }
-            catch (const std::bad_alloc &)
-            {
-                snapshot.source = nullptr;
-            }
-        }
-    }
-    for (size_t vertex = 0; vertex < g_vertices.size(); vertex++)
-    {
-        std::memcpy(&g_geo_curr_positions[vertex * 4u],
-                    g_vertices[vertex].position, sizeof(float) * 4u);
-    }
-    g_geo_snapshot_valid = true;
-
-    PairGeometryDraws();
-    BorrowGeometryMotion();
-    /* Only that there IS a previous position buffer.  A paired draw's span
-     * sits at different places in the two buffers, so each blend checks both
-     * against their own buffer's size (ApplyGeometryVertexBlend()). */
-    g_geo_vertices_valid = g_geo_paired > 0 && !g_geo_prev_positions.empty();
-
-    size_t eligible = 0;
-    size_t blended = 0;
-    for (size_t i = 0; i < g_draws.size(); i++)
-    {
-        if (!GeometryDrawIsEligible(g_draws[i]))
-        {
-            continue;
-        }
-        eligible++;
-        blended += GeometryPairOf(i) >= 0 ? 1u : 0u;
-    }
-    g_geometry_coverage = eligible != 0
-        ? (float)((double)blended / (double)eligible) : -1.0f;
-}
-
-/*
- * Swap this frame's snapshot into place as the next frame's previous.
- *
- * A frame whose snapshot never completed clears the pair instead, so the next
- * frame compares against nothing and blends nothing rather than pairing tick N
- * with tick N-2.
- */
-void FinishGeometrySnapshot()
-{
-    if (!g_geo_snapshot_valid)
-    {
-        g_geo_prev_draws.clear();
-        g_geo_prev_positions.clear();
-        g_geo_curr_draws.clear();
-        g_geo_curr_positions.clear();
-        return;
-    }
-
-    g_geo_prev_draws.swap(g_geo_curr_draws);
-    g_geo_prev_positions.swap(g_geo_curr_positions);
-    g_geo_curr_draws.clear();
-    g_geo_curr_positions.clear();
-    g_geo_snapshot_valid = false;
-}
-
-/*
- * Move the streamed vertex positions of every corresponding draw to `t`.
- *
- * Written into g_vertices in place, so this has to run before the vertex
- * upload of every present -- including the one that lands on the simulation
- * tick, which restores the frame's own positions out of the snapshot rather
- * than blending to 1.  `a + (b - a) * 1.0f` is not exactly `b` in float, and a
- * frame on the tick has to be identical to the unsmoothed one or the seam
- * shows every tick; it is the same reason BlendViewMatrix short-circuits.
- *
- * Only positions move.  UVs and colours are the frame's own throughout: the
- * vertex colour of a skinned character is its VU1 lighting, which is evaluated
- * against the pose the game simulated, and interpolating that as well would
- * buy nothing visible for another pass over the buffer.
- */
-void ApplyGeometryVertexBlend(float t)
-{
-    /* Negative is the caller saying it wants the frame exactly as it was
-     * built, which is also what it asks for when there is no previous camera
-     * to interpolate against.  It is not a t: running the lerp with one would
-     * extrapolate backwards past the previous frame. */
-    if (t < 0.0f || !g_geo_vertices_valid)
-    {
-        return;
-    }
-
-    const size_t curr_limit = g_geo_curr_positions.size() / 4u;
-    const size_t prev_limit = g_geo_prev_positions.size() / 4u;
-    for (size_t i = 0; i < g_draws.size(); i++)
-    {
-        const int32_t pair = GeometryPairOf(i);
-        if (pair < 0)
-        {
-            /* Unpaired, but travelling with its nearest paired neighbour
-             * (BorrowGeometryMotion()); on the tick itself, its own place. */
-            if (i < g_geo_borrowed.size() && g_geo_borrowed[i].valid)
-            {
-                const DrawCommand &loose = g_draws[i];
-                const size_t first = (size_t)loose.first_vertex;
-                const size_t count = (size_t)loose.vertex_count;
-                if (GeometryDrawIsEligible(loose) && !loose.indexed_mesh &&
-                    !loose.resident_mesh && count != 0 && count <= curr_limit &&
-                    first <= curr_limit - count && count <= g_vertices.size() &&
-                    first <= g_vertices.size() - count)
-                {
-                    const float back = t >= 1.0f ? 0.0f : 1.0f - t;
-                    const float *move = g_geo_borrowed[i].move;
-                    for (size_t vertex = first; vertex < first + count; vertex++)
-                    {
-                        const float *to = &g_geo_curr_positions[vertex * 4u];
-                        float *position = g_vertices[vertex].position;
-                        for (int c = 0; c < 3; c++)
-                        {
-                            position[c] = to[c] - move[c] * back;
-                        }
-                        position[3] = to[3];
-                    }
-                }
-            }
-            continue;
-        }
-        const DrawCommand &draw = g_draws[i];
-        /* Only streamed vertices can move here.  A resident draw's geometry is
-         * object space in a GPU buffer; its motion is all in `model`, which
-         * ReprojectDrawsAt() blends. */
-        if (!GeometryDrawIsEligible(draw) || draw.indexed_mesh ||
-            draw.resident_mesh)
-        {
-            continue;
-        }
-        /* The same vertices, at different places in the two frames' streams:
-         * vertex `first + k` of this frame is `prev_first + k` of the last. */
-        const size_t first = (size_t)draw.first_vertex;
-        const size_t count = (size_t)draw.vertex_count;
-        const size_t prev_first =
-            (size_t)g_geo_prev_draws[(size_t)pair].key.first_vertex;
-        if (count == 0 || count > curr_limit || first > curr_limit - count ||
-            count > prev_limit || prev_first > prev_limit - count ||
-            count > g_vertices.size() || first > g_vertices.size() - count)
-        {
-            continue;
-        }
-        const float *prev = g_geo_prev_positions.data() + prev_first * 4u;
-
-        if (t >= 1.0f)
-        {
-            for (size_t vertex = first; vertex < first + count; vertex++)
-            {
-                std::memcpy(g_vertices[vertex].position,
-                            &g_geo_curr_positions[vertex * 4u],
-                            sizeof(float) * 4u);
-            }
-            continue;
-        }
-
-        /* A draw any of whose vertices jumped rather than moved keeps the
-         * frame's own positions, which is what g_vertices still holds for it:
-         * the decision depends only on the two snapshots, so every present of
-         * the tick skips it alike and none of them ever wrote a blend there. */
-        bool jumped = false;
-        for (size_t vertex = first; vertex < first + count && !jumped;
-             vertex++)
-        {
-            const float *from = prev + (vertex - first) * 4u;
-            const float *to = &g_geo_curr_positions[vertex * 4u];
-            const float dx = to[0] - from[0];
-            const float dy = to[1] - from[1];
-            const float dz = to[2] - from[2];
-            jumped = !(dx * dx + dy * dy + dz * dz <=
-                       kGeometryMaxTickJump * kGeometryMaxTickJump);
-        }
-        if (jumped)
-        {
-            continue;
-        }
-
-        /* And one whose vertices did not move together -- each away from the
-         * draw's average motion by more than kGeometryMaxIncoherence of the
-         * draw's own size -- is not blended vertex by vertex: it keeps its own
-         * shape and only travels by that average motion (below).  That is not a body
-         * moving but the wrong vertices paired: the vertices of a draw the
-         * game re-sorts every frame (a see-through curtain), or a like-shaped
-         * draw's counterpart that is not this one.  Blended, its triangles
-         * were scrambled for the in-between frame: the flicker on curtains
-         * and on her legs.  A swinging limb, whose far end moves more than its
-         * root, stays well inside the bound.  Again a decision made from the
-         * two snapshots alone, so every present of the tick agrees. */
-        {
-            double mean[3] = {0.0, 0.0, 0.0};
-            float lo[3] = {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
-            float hi[3] = {-std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};
-            for (size_t vertex = first; vertex < first + count; vertex++)
-            {
-                const float *from = prev + (vertex - first) * 4u;
-                const float *to = &g_geo_curr_positions[vertex * 4u];
-                for (int c = 0; c < 3; c++)
-                {
-                    mean[c] += (double)to[c] - (double)from[c];
-                    lo[c] = std::min(lo[c], to[c]);
-                    hi[c] = std::max(hi[c], to[c]);
-                }
-            }
-            float extent2 = 0.0f;
-            for (int c = 0; c < 3; c++)
-            {
-                mean[c] /= (double)count;
-                extent2 += (hi[c] - lo[c]) * (hi[c] - lo[c]);
-            }
-            const float limit = std::max(kGeometryMaxIncoherence * std::sqrt(extent2),
-                                         kGeometryMinIncoherence);
-            bool incoherent = false;
-            for (size_t vertex = first; vertex < first + count && !incoherent;
-                 vertex++)
-            {
-                const float *from = prev + (vertex - first) * 4u;
-                const float *to = &g_geo_curr_positions[vertex * 4u];
-                float deviation2 = 0.0f;
-                for (int c = 0; c < 3; c++)
-                {
-                    const float d = (to[c] - from[c]) - (float)mean[c];
-                    deviation2 += d * d;
-                }
-                incoherent = !(deviation2 <= limit * limit);
-            }
-            if (incoherent)
-            {
-                /* Its shape is this frame's, but it travels with the rest of
-                 * her: moved back along its own average motion by the share
-                 * of the tick still to come.  Left where the tick put it, a
-                 * small piece rode half a tick ahead of the body it sits on
-                 * -- an eyelid off its eye, the seam at an elbow open. */
-                for (size_t vertex = first; vertex < first + count; vertex++)
-                {
-                    const float *to = &g_geo_curr_positions[vertex * 4u];
-                    float *position = g_vertices[vertex].position;
-                    for (int c = 0; c < 3; c++)
-                    {
-                        position[c] = to[c] - (float)mean[c] * (1.0f - t);
-                    }
-                    position[3] = to[3];
-                }
-                continue;
-            }
-        }
-
-        for (size_t vertex = first; vertex < first + count; vertex++)
-        {
-            const float *from = prev + (vertex - first) * 4u;
-            const float *to = &g_geo_curr_positions[vertex * 4u];
-            float *position = g_vertices[vertex].position;
-            position[0] = from[0] + (to[0] - from[0]) * t;
-            position[1] = from[1] + (to[1] - from[1]) * t;
-            position[2] = from[2] + (to[2] - from[2]) * t;
-            /* w is 1 on every mesh vertex the SGD walker emits, and a blended
-             * one would divide the other three.  Take the frame's. */
-            position[3] = to[3];
-        }
-    }
-}
-
-/* The scene camera's rotation -- the upper 3x3 of a view matrix. */
-void ViewRotation(const float *view, float *out)
-{
-    for (int row = 0; row < 3; row++)
-    {
-        for (int col = 0; col < 3; col++)
-        {
-            out[row * 3 + col] = view[row * 4 + col];
-        }
-    }
-}
-
-/* The index of the frame camera (view, projection), adding it if it is new;
- * -1 once the table is full. */
-int FindOrAddFrameCamera(const float *view, const float *projection)
-{
-    for (int i = 0; i < g_frame_camera_count; i++)
-    {
-        const FrameCamera &camera = g_frame_cameras[i];
-        if (std::memcmp(camera.view, view, sizeof(camera.view)) == 0 &&
-            std::memcmp(camera.projection, projection,
-                        sizeof(camera.projection)) == 0)
-        {
-            return i;
-        }
-    }
-    if (g_frame_camera_count >= kMaxFrameCameras)
-    {
-        return -1;
-    }
-    FrameCamera &camera = g_frame_cameras[g_frame_camera_count];
-    std::memcpy(camera.view, view, sizeof(camera.view));
-    std::memcpy(camera.projection, projection, sizeof(camera.projection));
-    MulMatrixRowMajor(camera.view_projection, camera.view, camera.projection);
-    return g_frame_camera_count++;
-}
-
-/*
- * The view-projection a draw placed through frame camera `camera` takes under
- * the camera installed for this present.
- *
- * The frame's own camera, and an unknown one, take the present's: that is the
- * blend frame smoothing installs, and it is what every draw got before the
- * frame kept more than one camera.  Any other camera C is carried by the
- * relation it had to the frame's own F:
- *
- *     view:        V_C = W x V_F, so W = V_C x inverse(V_F), the world-side
- *                  transform between them -- for gra3dMirror.c's reflected
- *                  view exactly the mirror's reflection
- *     projection:  P_C moves by however far the present's projection moved
- *                  from F's (a zoom), keeping its own near plane
- *
- * and the present's view V gives W x V x (P_C + P - P_F).  On the present
- * that lands on the tick, V and P are F's own bits, and C's own
- * view-projection comes back exactly: a mirror redrawn through the room's
- * camera instead shows the wall behind it, not the reflection, which is what
- * every present did before this.  In double, and cached per camera, since a
- * present's draws share one camera.
- */
-struct PresentCameraCache
-{
-    float view[16];
-    float projection[16];
-    float view_projection[16];
-    bool valid = false;
-    bool usable = false;
-};
-
-PresentCameraCache g_present_camera_cache[kMaxFrameCameras];
-
-const float *PresentCameraMatrix(int camera)
-{
-    if (camera < 0 || camera >= g_frame_camera_count ||
-        g_frame_final_camera < 0 || camera == g_frame_final_camera)
-    {
-        return g_3d_view_projection;
-    }
-    const FrameCamera &frame = g_frame_cameras[g_frame_final_camera];
-    const FrameCamera &own = g_frame_cameras[camera];
-    if (std::memcmp(g_3d_view, frame.view, sizeof(g_3d_view)) == 0 &&
-        std::memcmp(g_3d_projection, frame.projection,
-                    sizeof(g_3d_projection)) == 0)
-    {
-        return own.view_projection;
-    }
-
-    PresentCameraCache &cache = g_present_camera_cache[camera];
-    if (!cache.valid ||
-        std::memcmp(cache.view, g_3d_view, sizeof(cache.view)) != 0 ||
-        std::memcmp(cache.projection, g_3d_projection,
-                    sizeof(cache.projection)) != 0)
-    {
-        std::memcpy(cache.view, g_3d_view, sizeof(cache.view));
-        std::memcpy(cache.projection, g_3d_projection,
-                    sizeof(cache.projection));
-        cache.valid = true;
-
-        double frame_view[16];
-        double frame_inverse[16];
-        for (int i = 0; i < 16; i++)
-        {
-            frame_view[i] = frame.view[i];
-        }
-        cache.usable = InvertMatrix4(frame_view, frame_inverse);
-
-        double world[16];
-        double moved[16];
-        double result[16];
-        for (int row = 0; row < 4 && cache.usable; row++)
-        {
-            for (int col = 0; col < 4; col++)
-            {
-                double v = 0.0;
-                for (int k = 0; k < 4; k++)
-                {
-                    v += (double)own.view[row * 4 + k] *
-                         frame_inverse[k * 4 + col];
-                }
-                world[row * 4 + col] = v;
-            }
-        }
-        for (int row = 0; row < 4 && cache.usable; row++)
-        {
-            for (int col = 0; col < 4; col++)
-            {
-                double v = 0.0;
-                for (int k = 0; k < 4; k++)
-                {
-                    v += world[row * 4 + k] * (double)g_3d_view[k * 4 + col];
-                }
-                moved[row * 4 + col] = v;
-            }
-        }
-        for (int row = 0; row < 4 && cache.usable; row++)
-        {
-            for (int col = 0; col < 4; col++)
-            {
-                double v = 0.0;
-                for (int k = 0; k < 4; k++)
-                {
-                    const int i = k * 4 + col;
-                    const double projection =
-                        (double)own.projection[i] +
-                        ((double)g_3d_projection[i] - (double)frame.projection[i]);
-                    v += moved[row * 4 + k] * projection;
-                }
-                result[row * 4 + col] = v;
-                cache.view_projection[row * 4 + col] = (float)v;
-                cache.usable = cache.usable && std::isfinite(v);
-            }
-        }
-    }
-    return cache.usable ? cache.view_projection : own.view_projection;
-}
-
-/* Takes the camera the frame was built for, before the present loop's first
- * reprojection installs an in-between in its place: the camera every other is
- * re-aimed relative to (PresentCameraMatrix()), and the scene rotation the
- * sky is turned from.  The sky is drawn ahead of the room, so its rotation is
- * the frame's camera as the frame ends, which is the one its own present
- * shows.  Called by EndFrame. */
-void SealCameraFollow()
-{
-    g_quad_anchor_armed = false;
-    g_scissor_anchor_armed = false;
-    g_sky_layer_armed = false;
-    g_frame_final_camera = -1;
-    if (!g_3d_camera_valid)
-    {
-        g_sky_follow.valid = false;
-        return;
-    }
-    g_frame_final_camera = FindOrAddFrameCamera(g_3d_view, g_3d_projection);
-    if (g_sky_follow.valid)
-    {
-        ViewRotation(g_3d_view, g_sky_follow.view);
-    }
-}
-
-/*
- * The matrix that carries a draw the CPU placed on screen (DrawCommand::follow)
- * from the camera it was placed through to where that camera stands for this
- * present (PresentCameraMatrix()), for sprite.vert to apply to its vertices.
- *
- * False -- and the draw goes out exactly as queued -- when the two are the same:
- * every present that is not reprojected, and the one that lands on the tick,
- * where BlendViewMatrix() hands back the frame's own view and the
- * view-projection is rebuilt from the same bits.  That present stays
- * bit-identical to an unsmoothed one, for the reason BlendViewMatrix()
- * short-circuits.
- *
- * Clip space to clip space is inverse(from) x to.  It needs the whole
- * homogeneous world point back, and a CPU-projected vertex keeps its w = 1
- * only in z -- which is why a draw follows only when its z is the meshes' own
- * reversed depth row (ReversedDepthRow()).  Then the point lands at its own
- * depth under the new camera too.  In double: the inverse carries the eye's
- * ~10^4-unit translation and the product comes out close to identity, so float
- * would leave most of the motion in its rounding.  Cached per frame camera,
- * since a present's draws share one camera.
- */
-struct CameraFollowCache
-{
-    float from[16];
-    float to[16];
-    double relative[16];
-    bool valid = false;
-    bool usable = false;
-};
-
-CameraFollowCache g_camera_follow_cache[kMaxFrameCameras];
-
-/* inverse(VP_C) x (where C stands for this present, PresentCameraMatrix()),
- * for frame camera C: nullptr when the two are the same, or for a camera the
- * frame did not keep. */
-const double *CameraRelative(int camera)
-{
-    if (!g_3d_camera_valid || camera < 0 || camera >= g_frame_camera_count)
-    {
-        return nullptr;
-    }
-    const float *from = g_frame_cameras[camera].view_projection;
-    const float *to = PresentCameraMatrix(camera);
-    if (std::memcmp(from, to, sizeof(float) * 16) == 0)
-    {
-        return nullptr;
-    }
-
-    CameraFollowCache &cache = g_camera_follow_cache[camera];
-    if (!cache.valid ||
-        std::memcmp(cache.from, from, sizeof(cache.from)) != 0 ||
-        std::memcmp(cache.to, to, sizeof(cache.to)) != 0)
-    {
-        std::memcpy(cache.from, from, sizeof(cache.from));
-        std::memcpy(cache.to, to, sizeof(cache.to));
-        cache.valid = true;
-
-        double from_d[16];
-        double inverse[16];
-        for (int i = 0; i < 16; i++)
-        {
-            from_d[i] = cache.from[i];
-        }
-        cache.usable = InvertMatrix4(from_d, inverse);
-        for (int row = 0; row < 4 && cache.usable; row++)
-        {
-            for (int col = 0; col < 4; col++)
-            {
-                double v = 0.0;
-                for (int k = 0; k < 4; k++)
-                {
-                    v += inverse[row * 4 + k] * (double)cache.to[k * 4 + col];
-                }
-                cache.relative[row * 4 + col] = v;
-                cache.usable = cache.usable && std::isfinite(v);
-            }
-        }
-    }
-    return cache.usable ? cache.relative : nullptr;
-}
-
-/* How far clip point `anchor`, placed through frame camera `camera`, moves on
- * screen for this present, in the NDC the shader sees: the 640x448 frame has
- * been fitted to the window by then (ApplyOriginalAspectToVertices()), and
- * that is the same NDC the meshes' projection, widened by the view extend,
- * lands the point in.  False when it does not move, and for a point behind
- * the eye under either camera -- what was drawn around it is not where the
- * point is, so there is no step to follow. */
-bool AnchorStep(const float *anchor, int camera, double *dx, double *dy)
-{
-    const double *relative = CameraRelative(camera);
-    if (relative == nullptr || !(anchor[3] > 0.0f))
-    {
-        return false;
-    }
-    double moved[4];
-    for (int col = 0; col < 4; col++)
-    {
-        double v = 0.0;
-        for (int k = 0; k < 4; k++)
-        {
-            v += (double)anchor[k] * relative[k * 4 + col];
-        }
-        moved[col] = v;
-    }
-    if (!(moved[3] > 0.0))
-    {
-        return false;
-    }
-    *dx = moved[0] / moved[3] - anchor[0] / anchor[3];
-    *dy = moved[1] / moved[3] - anchor[1] / anchor[3];
-    return std::isfinite(*dx) && std::isfinite(*dy);
-}
-
-/*
- * CameraFollowTransform() for the sky (SkyFollow).
- *
- * The scene camera turned from `view` to this present's rotation; a
- * world-aligned direction now shows where `view` showed the direction
- * d x Vc x Vq^T, and the sky's own camera is taken to have turned with it --
- * whatever fixed basis change lies between the two cameras' rotations cancels.
- * So a point of the frame's sky at homogeneous NDC n moves to
- *
- *     n x from_screen x (Vc x Vq^T) x to_screen = n x H
- *
- * which is the whole answer: the grid is camera-centred, so a turn is all that
- * moves it, and H is exact for every vertex -- a projective map in the NDC the
- * shader sees.
- */
-struct SkyFollowCache
-{
-    float view[9];
-    double to_screen[9];
-    double h[9];
-    bool valid = false;
-};
-
-SkyFollowCache g_sky_follow_cache;
-
-bool SkyFollowTransform(const DrawCommand &draw, float *out)
-{
-    const SkyFollow &sky = g_sky_follow;
-    float vc[9];
-
-    if (!g_3d_camera_valid)
-    {
-        return false;
-    }
-    ViewRotation(g_3d_view, vc);
-    if (!sky.valid || std::memcmp(vc, sky.view, sizeof(vc)) == 0)
-    {
-        return false;
-    }
-
-    SkyFollowCache &cache = g_sky_follow_cache;
-    if (!cache.valid || std::memcmp(cache.view, vc, sizeof(vc)) != 0 ||
-        std::memcmp(cache.to_screen, sky.to_screen,
-                    sizeof(cache.to_screen)) != 0)
-    {
-        std::memcpy(cache.view, vc, sizeof(cache.view));
-        std::memcpy(cache.to_screen, sky.to_screen, sizeof(cache.to_screen));
-        double turn[9];
-        for (int row = 0; row < 3; row++)
-        {
-            for (int col = 0; col < 3; col++)
-            {
-                turn[row * 3 + col] =
-                    (double)vc[row * 3 + 0] * sky.view[col * 3 + 0] +
-                    (double)vc[row * 3 + 1] * sky.view[col * 3 + 1] +
-                    (double)vc[row * 3 + 2] * sky.view[col * 3 + 2];
-            }
-        }
-        MulMatrix3(cache.h, sky.from_screen, turn);
-        MulMatrix3(cache.h, cache.h, sky.to_screen);
-        cache.valid = true;
-    }
-    const double *h = cache.h;
-
-    if (draw.vertex_count == 0 || draw.first_vertex >= g_vertices.size())
-    {
-        return false;
-    }
-    /* (x, y, w) through H; z kept at the draw's own NDC depth, which every
-     * vertex of a sky quad shares, by riding on w. */
-    const double z = g_vertices[draw.first_vertex].position[2];
-    const int rows[3] = {0, 1, 3};
-    std::memset(out, 0, sizeof(float) * 16);
-    for (int r = 0; r < 3; r++)
-    {
-        out[rows[r] * 4 + 0] = (float)h[r * 3 + 0];
-        out[rows[r] * 4 + 1] = (float)h[r * 3 + 1];
-        out[rows[r] * 4 + 2] = (float)(z * h[r * 3 + 2]);
-        out[rows[r] * 4 + 3] = (float)h[r * 3 + 2];
-    }
-    return MatrixIsFinite(out);
-}
-
-bool CameraFollowTransform(const DrawCommand &draw, float *out)
-{
-    if (draw.follow == CAMERA_FOLLOW_SKY)
-    {
-        return SkyFollowTransform(draw, out);
-    }
-    /* A draw whose matrix is not its camera's has nothing to be carried
-     * from. */
-    if (draw.follow == CAMERA_FOLLOW_NONE || draw.camera < 0 ||
-        draw.camera >= g_frame_camera_count ||
-        std::memcmp(draw.model, g_frame_cameras[draw.camera].view_projection,
-                    sizeof(draw.model)) != 0)
-    {
-        return false;
-    }
-
-    if (draw.follow == CAMERA_FOLLOW_CLIP)
-    {
-        const double *relative = CameraRelative(draw.camera);
-        if (relative == nullptr)
-        {
-            return false;
-        }
-        for (int i = 0; i < 16; i++)
-        {
-            out[i] = (float)relative[i];
-        }
-        return true;
-    }
-
-    /* An anchored sprite keeps its shape -- it was laid out in 2D around the
-     * point -- and moves by the point's own step on screen. */
-    double dx;
-    double dy;
-    if (!AnchorStep(draw.anchor, draw.camera, &dx, &dy))
-    {
-        return false;
-    }
-    const double gain = draw.anchor_gain;
-    SetIdentityMatrix(out);
-    out[12] = (float)(gain * dx);
-    out[13] = (float)(gain * dy);
-    return std::isfinite(out[12]) && std::isfinite(out[13]);
-}
-
 /* Makes (view, projection) the live camera: g_3d_view / g_3d_projection /
- * g_3d_view_projection and the matching uniform-block copies.  The game's
- * installs also enter it among the frame's cameras
- * (ReiPan_RendererSet3DViewProjection()); a present's in-between does not. */
+ * g_3d_view_projection and the matching uniform-block copies. */
 void Install3DCamera(const float *view, const float *projection)
 {
     std::memcpy(g_3d_view, view, sizeof(g_3d_view));
@@ -10198,73 +8207,6 @@ void Install3DCamera(const float *view, const float *projection)
                 sizeof(g_uniforms.projection));
     std::memcpy(g_uniforms.viewProj, g_3d_view_projection,
                 sizeof(g_uniforms.viewProj));
-}
-
-int ReprojectDrawsAt(const float *view, const float *projection, float model_t)
-{
-    if (view == nullptr || projection == nullptr || !g_frame_active ||
-        !MatrixIsFinite(view) || !MatrixIsFinite(projection))
-    {
-        return 0;
-    }
-
-    /* Installs g_3d_view / g_3d_projection / g_3d_view_projection *and* the
-     * matching uniform-block copies, which the record pass reads for the
-     * shaders that want the camera in pieces rather than as one mvp. */
-    Install3DCamera(view, projection);
-
-    const bool blend_models =
-        model_t >= 0.0f && model_t < 1.0f && g_geo_paired != 0;
-
-    int reprojected = 0;
-    for (size_t i = 0; i < g_draws.size(); i++)
-    {
-        DrawCommand &draw = g_draws[i];
-        /* transform_mesh is set by the mesh-cache queue path and by
-         * ReiPan_RendererBeginMeshStream(), and all of them store `model`
-         * beside the mvp; every QueueTriangleList caller passes a null mvp and
-         * is screen-space.  So this flag is exactly "has a model matrix built
-         * against the camera it was queued under" (DrawCommand::camera). */
-        if (!draw.transform_mesh)
-        {
-            continue;
-        }
-
-        /* A caster's mvp was built against its light, not the eye, and its
-         * pixels belong to the shadow map.  Leave it exactly as it was; the
-         * shadow pass moves it under the light (CasterTransformAt()). */
-        if (draw.shadow_caster)
-        {
-            continue;
-        }
-
-        /* The room's own camera for nearly every draw; the mirror's
-         * reflected room keeps its reflection (PresentCameraMatrix()). */
-        const float *view_projection = PresentCameraMatrix(draw.camera);
-
-        const int32_t pair = blend_models ? GeometryPairOf(i) : -1;
-        if (pair >= 0 &&
-            !ModelJumped(g_geo_prev_draws[(size_t)pair].model, draw.model))
-        {
-            float model[16];
-            if (BlendModelMatrix(g_geo_prev_draws[(size_t)pair].model,
-                                 draw.model, model_t, model))
-            {
-                /* draw.model is left alone deliberately.  The present that
-                 * lands on the tick has to rebuild its mvp from the frame's
-                 * own transform, and the snapshot taken from it becomes the
-                 * next frame's previous. */
-                MulMatrixRowMajor(draw.mvp, model, view_projection);
-                reprojected++;
-                continue;
-            }
-        }
-
-        MulMatrixRowMajor(draw.mvp, draw.model, view_projection);
-        reprojected++;
-    }
-
-    return reprojected;
 }
 
 /*
@@ -10806,21 +8748,6 @@ bool BuildScissorRect(const DrawCommand &draw, int target_width,
     float bottom = (0.5f - ScreenYToClip((float)(draw.scissor.y1 + 1)) * scale_y * 0.5f) *
                    (float)target_height;
 
-    /* A box worked out for the frame's camera, carried to an in-between one
-     * by its world point's step, in the same output NDC either way. */
-    double dx;
-    double dy;
-    if (draw.scissor_follow &&
-        AnchorStep(draw.scissor_anchor, draw.scissor_anchor_camera, &dx, &dy))
-    {
-        const float step_x = (float)(dx * 0.5 * (double)target_width);
-        const float step_y = (float)(-dy * 0.5 * (double)target_height);
-        left += step_x;
-        right += step_x;
-        top += step_y;
-        bottom += step_y;
-    }
-
     int x0 = std::max(0, (int)std::floor(left));
     int y0 = std::max(0, (int)std::floor(top));
     int x1 = std::min(target_width, (int)std::ceil(right));
@@ -10852,15 +8779,6 @@ void ApplyGsDrawEnv(DrawCommand &command)
     command.depth_write = g_gs_depth_write;
     command.reverse_winding = g_mirror_winding;
     command.scissor = g_gs_scissor;
-    /* Not GS state, but snapshotted at the same point by every draw. */
-    command.camera = g_frame_camera;
-    if (g_scissor_anchor_armed)
-    {
-        command.scissor_follow = true;
-        std::memcpy(command.scissor_anchor, g_scissor_anchor,
-                    sizeof(command.scissor_anchor));
-        command.scissor_anchor_camera = g_scissor_anchor_camera;
-    }
 
     /* The ghost aura mixes the screen into its work frame under DATE.
      * Its ALPHA_1 is 0x1000000064: mix RGB with FIX, and preserve the
@@ -10945,9 +8863,6 @@ bool DrawCommandsAreMergeCompatible(const DrawCommand &previous,
             next.preserve_original_aspect ||
         previous.transform_mesh != next.transform_mesh ||
         previous.clip_z_reversed != next.clip_z_reversed ||
-        previous.follow != next.follow ||
-        previous.camera != next.camera ||
-        previous.scissor_follow != next.scissor_follow ||
         previous.animated_mesh != next.animated_mesh ||
         previous.fragment_lighting != next.fragment_lighting ||
         previous.blend_mode != next.blend_mode ||
@@ -10964,15 +8879,6 @@ bool DrawCommandsAreMergeCompatible(const DrawCommand &previous,
         (std::memcmp(previous.mvp, next.mvp, sizeof(previous.mvp)) != 0 ||
          std::memcmp(previous.model, next.model,
                      sizeof(previous.model)) != 0))
-    {
-        return false;
-    }
-    if (previous.follow != CAMERA_FOLLOW_NONE &&
-        (std::memcmp(previous.model, next.model,
-                     sizeof(previous.model)) != 0 ||
-         std::memcmp(previous.anchor, next.anchor,
-                     sizeof(previous.anchor)) != 0 ||
-         previous.anchor_gain != next.anchor_gain))
     {
         return false;
     }
@@ -11087,40 +8993,6 @@ void FlushDrawSourceMetricsToProfiler()
                               sky.compatible_joins);
 }
 
-/* Tag a draw the CPU placed on screen with the camera that placed it
- * (DrawCommand::follow): `follow` for a caller whose vertices are clip
- * coordinates, otherwise the sky or the anchor that is open, if there is one.
- * A draw with a model is re-aimed by ReprojectDrawsAt() and needs none of
- * them. */
-void SetCameraFollow(DrawCommand &command, CameraFollow follow)
-{
-    if (command.transform_mesh || !g_3d_camera_valid)
-    {
-        return;
-    }
-    if (follow == CAMERA_FOLLOW_CLIP)
-    {
-        command.follow = CAMERA_FOLLOW_CLIP;
-        std::memcpy(command.model, g_3d_view_projection,
-                    sizeof(command.model));
-        return;
-    }
-    if (g_sky_layer_armed)
-    {
-        command.follow = CAMERA_FOLLOW_SKY;
-        return;
-    }
-    if (g_quad_anchor_armed)
-    {
-        command.follow = CAMERA_FOLLOW_ANCHOR;
-        std::memcpy(command.anchor, g_quad_anchor, sizeof(command.anchor));
-        command.anchor_gain = g_quad_anchor_gain;
-        std::memcpy(command.model, g_quad_anchor_view_projection,
-                    sizeof(command.model));
-        command.camera = g_quad_anchor_camera;
-    }
-}
-
 void QueueQuad(SDL_GPUTexture *texture, int texture_width, int texture_height,
                const SpriteVertex *corners,
                bool preserve_original_aspect = true,
@@ -11160,7 +9032,6 @@ void QueueQuad(SDL_GPUTexture *texture, int texture_width, int texture_height,
     command.preserve_original_aspect = preserve_original_aspect;
     command.clip_z_reversed = clip_z_reversed;
     ApplyGsDrawEnv(command);
-    SetCameraFollow(command, CAMERA_FOLLOW_NONE);
 
     for (int index : indices)
     {
@@ -11170,14 +9041,66 @@ void QueueQuad(SDL_GPUTexture *texture, int texture_width, int texture_height,
     g_draws.push_back(command);
 }
 
+/*
+ * After a capture of the live frame has been queued.  When it is the frame's
+ * first thing, whatever is drawn next lands on the picture last shown.  A
+ * multisampled target cannot be given that picture back by a copy, and nothing
+ * promises that it still has it, so the frame starts by drawing it.
+ */
+void DrawPriorPicture()
+{
+    if (!g_slot_keep || g_msaa_active <= 1 || !g_draws.empty() ||
+        g_mesh_stream.token != 0 ||
+        !EnsurePriorTexture(g_capture_alloc_w, g_capture_alloc_h))
+    {
+        return;
+    }
+
+    SpriteVertex vertices[4]{};
+    for (int i = 0; i < 4; i++)
+    {
+        const float x = (float)(i & 1);
+        const float y = (float)(i >> 1);
+        vertices[i].uv[0] = x;
+        vertices[i].uv[1] = y;
+        for (float &channel : vertices[i].colour)
+        {
+            channel = 1.0f;
+        }
+        vertices[i].position[0] = x * 2.0f - 1.0f;
+        vertices[i].position[1] = 1.0f - y * 2.0f;
+        vertices[i].position[3] = 1.0f;
+    }
+
+    DrawCommand command{};
+    command.source = DRAW_SOURCE_GENERIC;
+    command.texture = g_prior_texture;
+    command.texture_width = (int)g_prior_width;
+    command.texture_height = (int)g_prior_height;
+    command.first_vertex = (Uint32)g_vertices.size();
+    command.vertex_count = 6;
+    command.depth_compare = GS_DEPTH_GEQUAL;
+    ApplyGsDrawEnv(command);
+    command.blend_mode = GS_BLEND_FIXED_ALPHA;
+    command.blend_constant = 1.0f;
+    command.depth_write = false;
+    command.scissor = {};
+    std::memset(command.alpha_test, 0, sizeof(command.alpha_test));
+    for (const int index : {0, 1, 2, 2, 1, 3})
+    {
+        g_vertices.push_back(vertices[index]);
+    }
+    RecordDrawSourceMetrics(command);
+    g_draws.push_back(command);
+    g_prior_queued = true;
+}
+
 /* `preserve_original_aspect` is false for anything already in 3D clip space,
  * or for an object-space mesh whose GPU projection widens to the output
  * aspect.  Screen-space callers leave it true.  Passing `mvp` selects the
  * object-space mesh shader and snapshots the camera state for this draw.
  * `clip_z_reversed` says a clip-space caller has already put its z in the
- * host's reversed convention (DrawCommand::clip_z_reversed), and `follow`
- * that its vertices are the live camera's clip coordinates
- * (DrawCommand::follow). */
+ * host's reversed convention (DrawCommand::clip_z_reversed). */
 void QueueTriangleList(SDL_GPUTexture *texture, int texture_width,
                        int texture_height, const SpriteVertex *vertices,
                        int vertex_count, bool depth_test = true,
@@ -11186,8 +9109,7 @@ void QueueTriangleList(SDL_GPUTexture *texture, int texture_width,
                        const float *mvp = nullptr,
                        const float *alpha_test = nullptr,
                        DrawSource source = DRAW_SOURCE_GENERIC,
-                       bool clip_z_reversed = false,
-                       CameraFollow follow = CAMERA_FOLLOW_NONE)
+                       bool clip_z_reversed = false)
 {
     if (texture == nullptr || vertices == nullptr || vertex_count <= 0 ||
         g_mesh_stream.token != 0 ||
@@ -11223,7 +9145,6 @@ void QueueTriangleList(SDL_GPUTexture *texture, int texture_width,
     {
         std::memcpy(command.mvp, mvp, sizeof(command.mvp));
     }
-    SetCameraFollow(command, follow);
     /*
      * Only the callers that actually carry GS state opt in.  A 2D or UI draw
      * inherits the real GS's TEST register on hardware too, but nothing on the
@@ -11598,16 +9519,7 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
          * layer and the world-space billboards alike, and only the latter
          * arrive with their depth already reversed. */
         g_uniforms.clipZ[0] = draw.clip_z_reversed ? 1.0f : 0.0f;
-        /* And a draw the CPU placed through the frame's camera is carried to
-         * this present's by mvp, which the sprite path reads for nothing
-         * else. */
-        float follow[16];
-        const bool follows = CameraFollowTransform(draw, follow);
-        if (follows)
-        {
-            std::memcpy(g_uniforms.mvp, follow, sizeof(g_uniforms.mvp));
-        }
-        g_uniforms.clipZ[1] = follows ? 1.0f : 0.0f;
+        g_uniforms.clipZ[1] = 0.0f;
         g_uniforms.clipZ[2] = 0.0f;
         g_uniforms.clipZ[3] = 0.0f;
 
@@ -11775,11 +9687,13 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
     }
 }
 
-// The logical frame owns visibility; MSAA and interpolated presents only own colour.
+// Visibility has a depth of its own, whatever MSAA the colour is drawn with.
 void RecordVisibilityDepth(SDL_GPUCommandBuffer *cmd)
 {
-    if (!g_depth_probe_supported || g_depth_probe_fence != nullptr ||
-        !g_3d_camera_valid ||
+    /* Once a tick is what the game asks at.  The pictures after the tick's own
+     * use what it was told. */
+    if (g_slot_repeat || !g_depth_probe_supported ||
+        g_depth_probe_fence != nullptr || !g_3d_camera_valid ||
         std::none_of(std::begin(g_depth_probes), std::end(g_depth_probes),
                      [](const DepthProbe &probe) { return probe.posted; }))
     {
@@ -12338,17 +10252,12 @@ void RecordCopyOnlyUploads(SDL_GPUCommandBuffer *cmd, const char *submit_label)
  * The frame's upload stage: everything that writes a GPU buffer or mutates the
  * draw queue, in the order the record stage needs it.
  *
- * It runs once per logical frame, and a repeated present must not run any of it
- * again -- ApplyOriginalAspectToVertices() applies its scale in place, so a
- * second pass would shrink every screen-space draw twice, and
- * ConvertMeshDrawsToStreamed() rewrites g_draws.  All the record stage needs
- * out of it afterwards is the three readiness flags, which is why they are
- * latched into g_frame_upload rather than carried down as locals.
+ * It must run once per frame only: ApplyOriginalAspectToVertices() applies its
+ * scale in place, and ConvertMeshDrawsToStreamed() rewrites g_draws.
  */
 void UploadFrameResources(SDL_GPUCommandBuffer *cmd,
                           TextureUploadResult *texture_upload,
-                          MeshUploadResult *mesh_upload,
-                          float geometry_t)
+                          MeshUploadResult *mesh_upload)
 {
     const uint64_t upload_start =
         ReiPan_ProfilerBeginPhase(REIPAN_PROFILE_RENDERER_UPLOAD);
@@ -12408,56 +10317,24 @@ void UploadFrameResources(SDL_GPUCommandBuffer *cmd,
             g_mesh_cache_upload_failures++;
         }
     }
-    if (!fallback_entries.empty())
-    {
-        /* ConvertMeshDrawsToStreamed() appends to g_vertices and rewrites
-         * first_vertex/vertex_count, which invalidates a snapshot taken before
-         * the upload stage.  Never reached in this build -- the mesh cache has
-         * no callers and g_draws carries no indexed draw -- but the snapshot's
-         * whole safety rests on those indices, so it is checked rather than
-         * assumed. */
-        InvalidateGeometrySnapshot();
-    }
     ConvertMeshDrawsToStreamed(fallback_entries);
     DisableMeshCacheEntries(mesh_upload->failed_entries);
 
-    /* Last, and after the conversion: the blend writes positions into
-     * g_vertices and the upload has to carry them. */
-    ApplyGeometryVertexBlend(geometry_t);
+    /* Last, after the conversion. */
     const bool vertices_uploaded = UploadVertexBuffer(cmd);
     ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_UPLOAD, upload_start);
 
-    g_frame_upload.valid = true;
     g_frame_upload.vertices_uploaded = vertices_uploaded;
     g_frame_upload.colours_ready = mesh_upload->colours_ready;
     g_frame_upload.animated_vertices_ready =
         mesh_upload->animated_vertices_ready;
 }
 
-/*
- * The frame's record stage.  Read-only over the draw queue -- DrawQueuedSprites
- * takes each command by const reference -- which is what lets it run more than
- * once against a single upload stage.
- *
- * `repeat` marks a present that is re-recording a draw list this logical frame
- * has already presented:
- *
- *  - The shadow map is light-relative and did not move with the camera, so it
- *    is left in place, g_shadow_valid along with it.
- *  - The GS block captures are reused rather than retaken.  They hold this
- *    same frame's composite, taken at the right point in the queue, and
- *    skipping them collapses the scene back to a single pass segment.  A slot
- *    captured twice in one frame keeps only its last capture, which a repeated
- *    present's earlier draws then sample -- accepted, because the frames that
- *    repeat are in-betweens.
- *  - The pause still and the screen mirror are the game's own frame and were
- *    already taken by the real present; retaking them from an in-between would
- *    hand the game a picture it never simulated.
- */
+/* The frame's record stage.  Read-only over the draw queue. */
 void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                        SDL_GPUTexture *swapchain_texture,
                        Uint32 swapchain_width, Uint32 swapchain_height,
-                       bool repeat, bool *capture_recorded,
+                       bool *capture_recorded,
                        bool *mirror_recorded)
 {
     const bool vertices_uploaded = g_frame_upload.vertices_uploaded;
@@ -12697,12 +10574,8 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * and replayed into their own target now, which puts the map in place
      * before the first receiver samples it.
      */
-    if (!repeat)
-    {
-        g_shadow_valid = RecordShadowMapPass(cmd, vertices_uploaded,
-                                             colours_ready,
-                                             animated_vertices_ready);
-    }
+    g_shadow_valid = RecordShadowMapPass(cmd, vertices_uploaded, colours_ready,
+                                         animated_vertices_ready);
 
     /*
      * The queue is replayed in one pass unless an effect samples the GS frame
@@ -12716,18 +10589,8 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * With no such draw this is a single segment and behaves as before, so the
      * cost is one vector walk on an ordinary frame.
      */
-    /*
-     * A repeat present re-records the frame through another camera but takes
-     * only present-dependent captures: GS copies and room glow reuse the
-     * logical frame, while the viewfinder surround samples the current one.
-     * Work frames are drawn again on every present, though: a work frame is a
-     * picture of the window (the ghost aura's), so it has to be taken through
-     * the present's own camera.  Reused from the first present, the second of
-     * a tick pasted a picture taken through the other camera, and the ghost
-     * flickered between the two every present.  So the walk below sees every
-     * point and skips only the reusable copies on a repeat.
-     */
     const size_t point_count = g_capture_points.size();
+    CarryPriorPicture(cmd, scene_source, render_width, render_height);
 
     /* A multisampled frame draws its work frames into a multisampled scratch
      * target too -- they share its depth buffer, whose sample count has to
@@ -12767,16 +10630,6 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
         int active_work = kWorkTargetScene;
         bool work_clear = false;
         bool dither_capture_ready = false;
-        /* Repeats retain target switches and present-dependent captures. */
-        const auto skip_repeat_points = [&]() {
-            while (repeat && next_point < point_count &&
-                   g_capture_points[next_point].work_target == kWorkTargetNone &&
-                   !g_capture_points[next_point].every_present)
-            {
-                next_point++;
-            }
-        };
-        skip_repeat_points();
         for (;;)
         {
             size_t segment_end = g_draws.size();
@@ -12897,10 +10750,6 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                     active_work = point.work_target;
                     work_clear = point.work_target >= 0;
                 }
-                else if (repeat && !point.every_present)
-                {
-                    /* The real frame's copy is reused. */
-                }
                 else if (point.room_glow < 0)
                 {
                     const bool captured = RecordGsCapture(
@@ -12918,7 +10767,6 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                 }
                 next_point++;
             }
-            skip_repeat_points();
 
             if (segment_end >= g_draws.size() && next_point >= point_count &&
                 active_work == kWorkTargetScene)
@@ -12956,14 +10804,10 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * are the game's own frame, and taking them here keeps them independent of
      * how the frame is later resampled -- as well as keeping the host UI out of
      * them, which is why they already sat in front of the UI pass. */
-    if (!repeat)
-    {
-        *capture_recorded = RecordPauseScreenCapture(cmd, scene_source,
-                                                     render_width,
-                                                     render_height);
-        *mirror_recorded = RecordScreenMirror(cmd, scene_source, render_width,
-                                              render_height);
-    }
+    *capture_recorded = RecordPauseScreenCapture(cmd, scene_source,
+                                                 render_width, render_height);
+    *mirror_recorded = RecordScreenMirror(cmd, scene_source, render_width,
+                                          render_height);
 
     /*
      * Present: resample the scene onto the swapchain.  DONT_CARE because the
@@ -13053,10 +10897,8 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
 
     /* The host UI draws into the composite at its native size, after the
      * resample rather than through it, so the debug overlay stays legible over
-     * a 640x448 picture.  One ImGui frame feeds every present of it, so a
-     * repeated present carries the overlay instead of flickering it at the
-     * logical rate.  The RmlUi menus go first in the same pass, so the debug
-     * overlay stays on top of them. */
+     * a 640x448 picture.  The RmlUi menus go first in the same pass, so the
+     * debug overlay stays on top of them. */
     const bool rml_ready = ReiPanRml::PrepareDrawData(cmd);
     const bool ui_ready = ReiPanUi::PrepareDrawData(cmd);
     if (rml_ready || ui_ready)
@@ -13101,23 +10943,9 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
     ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_RECORD, record_start);
 }
 
-/*
- * One presented frame: acquire, upload, record, submit.
- *
- * `repeat` re-presents the draw list this logical frame already uploaded --
- * everything it replays is still in the GPU buffers the upload stage filled,
- * so nothing here refills them and there is nothing to commit or release.
- *
- * `geometry_t` is where on the previous-to-this-frame interval this present
- * sits, or negative when it wants the frame exactly as it was built.  It is
- * the one thing a repeat can still have to upload: geometry smoothing moves
- * the streamed positions per present, so every present of the frame needs its
- * own copy of the vertex buffer -- the in-betweens blended, the last one the
- * frame's own.  Everything else about a repeat is unchanged.
- *
- * Returns true when a frame reached the swapchain.
- */
-bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false)
+/* One presented frame: acquire, upload, record, submit.  Returns true when it
+ * reached the swapchain. */
+bool PresentFrame()
 {
     const uint64_t acquire_start =
         ReiPan_ProfilerBeginPhase(REIPAN_PROFILE_RENDERER_ACQUIRE);
@@ -13137,7 +10965,7 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
         cmd, g_window, &swapchain_texture, &swapchain_width,
         &swapchain_height);
     ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_ACQUIRE, acquire_start);
-    g_acquire_ticks += SDL_GetPerformanceCounter() - acquire_counter;
+    g_display_wait_ticks += SDL_GetPerformanceCounter() - acquire_counter;
     ReiPan_ProfilerRecordSwapchainAcquire(acquired &&
                                           swapchain_texture == nullptr);
 
@@ -13151,58 +10979,20 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
     {
         /* A swapchain miss is GPU backpressure, but the command buffer is
          * still usable.  Keep bounded texture and mesh-cache warming moving so
-         * the first available frame does not inherit a cold upload burst.  A
-         * repeated present has nothing left to warm -- this frame's upload
-         * stage already ran -- so it just hands the buffer back. */
-        if (repeat)
-        {
-            SDL_CancelGPUCommandBuffer(cmd);
-        }
-        else
-        {
-            RecordCopyOnlyUploads(cmd, "SDL_SubmitGPUCommandBuffer");
-        }
+         * the first available frame does not inherit a cold upload burst. */
+        RecordCopyOnlyUploads(cmd, "SDL_SubmitGPUCommandBuffer");
         return false;
     }
 
-    /* Left empty by a repeated present, which makes every commit and release
-     * below a no-op without a second copy of the tail. */
     TextureUploadResult texture_upload;
     MeshUploadResult mesh_upload;
-    if (!repeat)
-    {
-        UploadFrameResources(cmd, &texture_upload, &mesh_upload, geometry_t);
-    }
-    else if (geometry_t >= 0.0f && g_geo_vertices_valid)
-    {
-        /* The vertex-only upload a repeat can still owe.  Nothing else in the
-         * upload stage is re-run: the textures, the mesh cache and the animated
-         * stream all describe the logical frame and have not moved. */
-        const uint64_t upload_start =
-            ReiPan_ProfilerBeginPhase(REIPAN_PROFILE_RENDERER_UPLOAD);
-        ApplyGeometryVertexBlend(geometry_t);
-        const bool uploaded = UploadVertexBuffer(cmd);
-        ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_UPLOAD, upload_start);
-        if (!uploaded)
-        {
-            /* Recording now would draw this frame's meshes against whatever
-             * pose the previous present left in the buffer.  Drop the extra
-             * instead -- one fewer in-between costs nothing. */
-            SDL_CancelGPUCommandBuffer(cmd);
-            return false;
-        }
-    }
+    UploadFrameResources(cmd, &texture_upload, &mesh_upload);
 
     bool capture_recorded = false;
     bool mirror_recorded = false;
     RecordFramePasses(cmd, swapchain_texture, swapchain_width,
-                      swapchain_height, repeat, &capture_recorded,
-                      &mirror_recorded);
-
-    if (visibility)
-    {
-        RecordVisibilityDepth(cmd);
-    }
+                      swapchain_height, &capture_recorded, &mirror_recorded);
+    RecordVisibilityDepth(cmd);
     bool presented = false;
     std::vector<MeshCacheEntryPtr> submission_pins;
     const bool pins_ready = BuildMeshSubmissionPins(
@@ -13255,150 +11045,6 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
     return presented;
 }
 
-/*
- * Present this logical frame's draw list again, re-recorded through whatever
- * camera is installed now.  The frame's upload stage has to have run, which
- * means EndFrame() had a present due for it.
- */
-bool RepeatPresentAt(float geometry_t, bool visibility = false)
-{
-    if (!EnsureRenderer() || !g_frame_upload.valid)
-    {
-        return false;
-    }
-
-    ReiPan_ProfilerBeginRenderer();
-    const bool presented = PresentFrame(true, geometry_t, visibility);
-    if (presented)
-    {
-        /* Only the frame count.  The rest of the stats block describes the
-         * logical frame and is published once, by EndFrame. */
-        g_fps_present_frames++;
-    }
-    return presented;
-}
-
-// A scene cut must present the current view, never a view between unrelated shots.
-bool CameraCanInterpolate(const float *from_view, const float *from_projection,
-                          const float *to_view, const float *to_projection)
-{
-    if (!MatrixIsFinite(from_view) || !MatrixIsFinite(to_view) ||
-        !MatrixIsFinite(from_projection) || !MatrixIsFinite(to_projection))
-    {
-        return false;
-    }
-
-    for (const float *matrix : {from_view, to_view})
-    {
-        for (int row = 0; row < 3; row++)
-        {
-            if (std::fabs(Dot3(matrix + row * 4, matrix + row * 4) - 1.0f) > 0.01f ||
-                std::fabs(Dot3(matrix + row * 4,
-                               matrix + ((row + 1) % 3) * 4)) > 0.01f)
-            {
-                return false;
-            }
-        }
-        const float determinant =
-            matrix[0] * (matrix[5] * matrix[10] - matrix[6] * matrix[9]) -
-            matrix[1] * (matrix[4] * matrix[10] - matrix[6] * matrix[8]) +
-            matrix[2] * (matrix[4] * matrix[9] - matrix[5] * matrix[8]);
-        if (determinant < 0.99f)
-        {
-            return false;
-        }
-    }
-
-    double previous_eye[3], current_eye[3];
-    ViewMatrixEye(from_view, previous_eye);
-    ViewMatrixEye(to_view, current_eye);
-    double distance_squared = 0.0;
-    double rotation_trace = 0.0;
-    for (int axis = 0; axis < 3; axis++)
-    {
-        const double delta = current_eye[axis] - previous_eye[axis];
-        distance_squared += delta * delta;
-        rotation_trace += Dot3(from_view + axis * 4, to_view + axis * 4);
-    }
-    // shortcut: cut thresholds follow MioPan's measurements; recalibrate if Rei's normal motion exceeds them.
-    if (distance_squared > 300.0 * 300.0 ||
-        (rotation_trace - 1.0) * 0.5 < 0.86602540378)
-    {
-        return false;
-    }
-    for (int axis = 0; axis < 2; axis++)
-    {
-        const float previous = std::fabs(from_projection[axis * 5]);
-        const float current = std::fabs(to_projection[axis * 5]);
-        if (previous <= 0.0f || current <= 0.0f ||
-            std::fabs(current - previous) > 0.15f * std::max(previous, current))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-/*
- * The camera blend, against explicit endpoints.
- *
- * ReiPan_RendererBlendCameraFromPrevious() is this with the live camera as the
- * destination.  The present loop cannot use that form: its own first
- * reprojection installs an in-between as the live camera, so the frame's real
- * one has to be held aside and passed back in here.
- */
-bool BlendCameraBetween(const float *from_view, const float *from_projection,
-                        const float *to_view, const float *to_projection,
-                        float t, float *view, float *projection)
-{
-    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-
-    BlendViewMatrix(from_view, to_view, t, view);
-
-    /*
-     * The projection is not a rigid transform and is very nearly always
-     * identical between two frames -- gra3dApplyCamera() rebuilds it from the
-     * same near/far/aspect unless the FOV moved.  Element-wise is both correct
-     * for a constant one and well behaved for the zooms that do happen.
-     *
-     * The endpoints are copied rather than computed, for the same reason
-     * BlendViewMatrix() copies them: `a + (b - a) * 1.0f` is not exactly `b`
-     * in float, and the present that lands on a simulation tick has to be
-     * bit-identical to the undecoupled one or the seam shows every tick.
-     */
-    if (t <= 0.0f)
-    {
-        std::memcpy(projection, from_projection, 16 * sizeof(float));
-    }
-    else if (t >= 1.0f)
-    {
-        std::memcpy(projection, to_projection, 16 * sizeof(float));
-    }
-    else
-    {
-        for (int i = 0; i < 16; i++)
-        {
-            projection[i] = from_projection[i] +
-                            (to_projection[i] - from_projection[i]) * t;
-        }
-    }
-
-    return MatrixIsFinite(view) && MatrixIsFinite(projection);
-}
-
-/* Most presents a tick can carry on this display, the frame's own included.
- * One while the game waits a single field (movies). */
-int MaxPresentsPerTick(double tick_seconds)
-{
-    if (ReiPan_PacingLastVBlankWait() < 2)
-    {
-        return 1;
-    }
-    /* The nudge is for 59.94 Hz, which is two refreshes a tick and not 1.998. */
-    return SDL_clamp(
-        (int)(tick_seconds * (double)g_display_refresh.load() + 0.05), 1, 4);
-}
-
 void SDLCALL ReadDisplayRefresh(void *)
 {
     const SDL_DisplayMode *mode =
@@ -13411,290 +11057,6 @@ void SDLCALL ReadDisplayRefresh(void *)
     }
 }
 
-/* How one tick's presents are laid out: `count` of them, `spacing` counter
- * units apart, `spacing_t` being that as a share of the tick. */
-struct PresentPlan
-{
-    int count;
-    uint64_t spacing;
-    float spacing_t;
-};
-
-/*
- * Fit the in-betweens into what is left of the tick.
- *
- * Everything runs on one thread, so the presents can only be spread over the
- * time the game's own work leaves: the last one has to be out early enough for
- * the next tick to be simulated by its deadline.  Even spacing when there is
- * room, and fewer in-betweens when there is not.  The game's speed is never
- * what gives.
- *
- * Going back and forth between two rates looks worse than the lower one, so the
- * count is sticky.  One tick that does not fit shows fewer and no more is made
- * of it; several close together settle on fewer, and it takes a second of ticks
- * with clear room to try one more again.
- */
-PresentPlan PlanPresents(int wanted)
-{
-    const PresentPlan single = {1, 0, 0.0f};
-    uint64_t deadline;
-    uint64_t length;
-    if (wanted <= 1 || !ReiPan_PacingGetTick(&deadline, &length))
-    {
-        return single;
-    }
-
-    const double second = (double)SDL_GetPerformanceFrequency();
-    const double tick = (double)length;
-    const double refresh = second / (double)g_display_refresh.load();
-    const double cost = (double)g_present_cost;
-    const double room =
-        (double)(int64_t)(deadline - SDL_GetPerformanceCounter()) -
-        (double)ReiPan_PacingGameWorkEstimate() - cost - second * 0.001;
-
-    const auto spacing_of = [&](int count) {
-        return std::min(tick / count, room / (count - 1));
-    };
-    /* Two presents are worth having well short of evenly spaced, since the
-     * blend follows the time each is shown; for three or four, one fewer is the
-     * smoother picture as soon as they bunch up. */
-    const auto fits = [&](int count, bool to_enter) {
-        const double least = count == 2 ? tick / (to_enter ? 3.0 : 4.0)
-                                        : tick / count * (to_enter ? 0.98 : 0.9);
-        return count == 1 || spacing_of(count) >= std::max(least, cost);
-    };
-
-    g_present_level = SDL_clamp(g_present_level, 1, wanted);
-    if (g_present_level < wanted && fits(g_present_level + 1, true))
-    {
-        if (++g_present_room_ticks >= 30)
-        {
-            g_present_level++;
-            g_present_room_ticks = 0;
-            g_present_strain = 0;
-        }
-    }
-    else
-    {
-        g_present_room_ticks = 0;
-    }
-
-    int count = g_present_level;
-    while (!fits(count, false))
-    {
-        count--;
-    }
-    if (count < g_present_level)
-    {
-        g_present_strain += 8;
-        if (g_present_strain > 24)
-        {
-            g_present_level = count;
-            g_present_strain = 0;
-        }
-    }
-    else if (g_present_strain > 0)
-    {
-        g_present_strain--;
-    }
-    if (count <= 1)
-    {
-        return single;
-    }
-
-    /* Fewer presents than the display has refreshes in the tick, two on a 90 Hz
-     * panel say: it cannot show them evenly, so put them on whole refreshes. */
-    double spacing = spacing_of(count);
-    const double refreshes = tick / refresh;
-    if (count < (int)(refreshes + 0.05) && spacing >= refresh &&
-        std::fabs(refreshes - std::round(refreshes)) < 0.05)
-    {
-        spacing = std::floor(spacing / refresh + 0.01) * refresh;
-    }
-    return {count, (uint64_t)spacing, (float)(spacing / tick)};
-}
-
-/*
- * Every present of one logical frame.
- *
- * With smoothing off this is the single present the game has always had.  With
- * it on the frame is presented `1 + g_extra_presents` times, and the whole
- * point is which way round they go: the in-betweens come *first*, on cameras
- * blended from the previous logical frame's toward this one's, and the frame's
- * own camera goes last.  There is nothing else available -- at this point in
- * the tick the only two cameras that exist are N-1 and N, so an in-between can
- * only sit between them, and it has to be shown before N to be in order.
- *
- * The geometry moves with it when geometry smoothing is on, and stands still
- * when it is not.  Standing still is the increment-3 arrangement: the world is
- * posed for tick N in every present, so an in-between shows tick N's world half
- * a tick early rather than tick N-1's a full tick late, which costs no input
- * latency and needs no draw-list retention.  Blending it puts the world on the
- * same clock as the camera instead -- at t the world is t of the way from tick
- * N-1 to tick N, which is where the camera is -- and the two then agree about
- * what moment is being shown.  Either way the present that lands on the tick is
- * exactly tick N, so nothing is ever shown late.
- *
- * How many there are and how far apart is PlanPresents()'s: as many as the
- * display has refreshes in the tick, while the game's own work leaves room for
- * them.  The time comes out of the wait at the end of the tick, which counts to
- * an absolute deadline (reipan_pacing.h), so the simulation keeps its rate.
- *
- * The last blend is t = 1, which BlendViewMatrix short-circuits to a memcpy, so
- * the frame's own present is bit-identical to the unsmoothed one and nothing
- * shows at the seam.  It also leaves the true camera installed as the live one,
- * which is what the next ReiPan_RendererBeginFrame() latches as "previous" --
- * an in-between must never become the frame a later blend is measured from.
- */
-bool PresentLogicalFrame()
-{
-    int wanted = 1;
-    if (g_extra_presents > 0)
-    {
-        /* The window can move to another display, and a handheld changes its
-         * panel's rate on the fly. */
-        if (g_refresh_poll-- <= 0)
-        {
-            g_refresh_poll = 30;
-            SDL_RunOnMainThread(ReadDisplayRefresh, nullptr, false);
-        }
-
-        uint64_t deadline;
-        uint64_t length;
-        if (ReiPan_PacingGetTick(&deadline, &length))
-        {
-            wanted = std::min(
-                g_extra_presents + 1,
-                MaxPresentsPerTick((double)length /
-                                   (double)SDL_GetPerformanceFrequency()));
-        }
-        /* The GPU was still behind on an in-between a moment ago: ask for one
-         * fewer until it has had time to catch up.  Not below one, which a
-         * lone miss is no reason to go without for a second. */
-        if (g_present_backoff > 0)
-        {
-            g_present_backoff--;
-            wanted = wanted > 2 ? wanted - 1 : wanted;
-        }
-    }
-
-    /* Before any present: the model blend feeds the very first reprojection,
-     * and the vertex blend needs this frame's positions recorded before it
-     * starts writing over them.  Taken for a tick that turns out to have no
-     * room for an in-between as well, or the next one would have nothing to
-     * blend from; a tick that wants none clears it rather than paying. */
-    CaptureGeometrySnapshot(wanted - 1);
-
-    const PresentPlan plan = PlanPresents(wanted);
-    if (plan.count <= 1)
-    {
-        const uint64_t start = SDL_GetPerformanceCounter();
-        g_acquire_ticks = 0;
-        const bool presented = PresentFrame(false, -1.0f, true);
-        if (g_extra_presents > 0)
-        {
-            const uint64_t end = SDL_GetPerformanceCounter();
-            g_present_cost = ReiPan_PacingEstimate(g_present_cost,
-                                                   end - start - g_acquire_ticks);
-            ReiPan_PacingMarkPresentsDone();
-        }
-        return presented;
-    }
-
-    const int total = plan.count;
-
-    /* Held aside before the first reprojection replaces it. */
-    float true_view[16];
-    float true_projection[16];
-    const bool interpolate =
-        g_interpolate_presents && ReiPan_RendererHavePreviousCamera() != 0 &&
-        CameraCanInterpolate(g_prev_3d_view, g_prev_3d_projection,
-                             g_3d_view, g_3d_projection);
-    if (interpolate)
-    {
-        std::memcpy(true_view, g_3d_view, sizeof(true_view));
-        std::memcpy(true_projection, g_3d_projection,
-                    sizeof(true_projection));
-    }
-
-    if (interpolate)
-    {
-        double from_eye[3];
-        double to_eye[3];
-        ViewMatrixEye(g_prev_3d_view, from_eye);
-        ViewMatrixEye(true_view, to_eye);
-        const double dx = to_eye[0] - from_eye[0];
-        const double dy = to_eye[1] - from_eye[1];
-        const double dz = to_eye[2] - from_eye[2];
-        g_camera_motion = (float)std::sqrt(dx * dx + dy * dy + dz * dz);
-    }
-    else
-    {
-        g_camera_motion = -1.0f;
-    }
-
-    /* Geometry follows the camera: an in-between whose world is blended but
-     * whose eye is not would be worse than either, so this rides on the same
-     * toggle and additionally needs a corresponding previous frame. */
-    const bool blend_geometry =
-        interpolate && g_interpolate_geometry && g_geo_paired != 0;
-
-    bool presented = false;
-    const uint64_t first_start = SDL_GetPerformanceCounter();
-    for (int i = 0; i < total; i++)
-    {
-        if (i > 0)
-        {
-            const uint64_t wait_start = ReiPan_ProfilerNow();
-            ReiPan_PacingWaitUntil(first_start + (uint64_t)i * plan.spacing);
-            ReiPan_ProfilerRecordPresentWait(ReiPan_ProfilerNow() - wait_start);
-        }
-
-        const uint64_t present_start = SDL_GetPerformanceCounter();
-        g_acquire_ticks = 0;
-
-        /* Where in the tick this present is seen: the last on the tick itself,
-         * which has to be exactly 1. */
-        const float t = 1.0f - (float)(total - 1 - i) * plan.spacing_t;
-        if (interpolate)
-        {
-            float view[16];
-            float projection[16];
-            if (BlendCameraBetween(g_prev_3d_view, g_prev_3d_projection,
-                                   true_view, true_projection, t, view,
-                                   projection))
-            {
-                ReprojectDrawsAt(view, projection,
-                                 blend_geometry ? t : -1.0f);
-            }
-        }
-
-        /* Negative asks for the frame exactly as it was built, which is what
-         * every present did before geometry smoothing existed. */
-        const float geometry_t = blend_geometry ? t : -1.0f;
-
-        /* The first to reach the screen runs the whole upload stage, and the
-         * rest replay it.  One the swapchain had no room for is skipped, not
-         * the end of the frame: the presents after it are the newer ones. */
-        const bool shown =
-            presented ? RepeatPresentAt(geometry_t, i + 1 == total)
-                      : PresentFrame(false, geometry_t, i + 1 == total);
-        presented = presented || shown;
-        if (shown)
-        {
-            g_present_cost = ReiPan_PacingEstimate(
-                g_present_cost,
-                SDL_GetPerformanceCounter() - present_start - g_acquire_ticks);
-        }
-        else
-        {
-            g_present_backoff = 30;
-        }
-    }
-    ReiPan_PacingMarkPresentsDone();
-
-    return presented;
-}
 }
 
 extern "C" {
@@ -14390,19 +11752,6 @@ void ReiPan_RendererBeginFrame(void)
     }
     g_deferred_texture_releases.clear();
 
-    /*
-     * Latch the camera the last logical frame ended on, before the game
-     * installs this frame's.  Shadow rendering swaps the camera mid-frame but
-     * always restores it, so what is live here is the main eye.
-     */
-    if (g_3d_camera_valid)
-    {
-        std::memcpy(g_prev_3d_view, g_3d_view, sizeof(g_prev_3d_view));
-        std::memcpy(g_prev_3d_projection, g_3d_projection,
-                    sizeof(g_prev_3d_projection));
-        g_prev_3d_camera_valid = true;
-    }
-
     ReiPan_ProfilerBeginFrame();
     PumpEvents();
     /* After PumpEvents, so an HDR state change the pump just read is acted on
@@ -14414,24 +11763,7 @@ void ReiPan_RendererBeginFrame(void)
     /* Drop last frame's pins before trimming the persistent cache. */
     CollectInFlightMeshSubmissions();
     AbortActiveMeshStream();
-    g_quad_anchor_armed = false;
-    g_scissor_anchor_armed = false;
-    g_sky_layer_armed = false;
-    g_sky_follow.valid = false;
-    /* The frame's cameras start with the one still live from the last frame,
-     * which anything drawn before this frame installs its own is placed
-     * through. */
-    g_frame_camera_count = 0;
-    g_frame_final_camera = -1;
-    for (int i = 0; i < kMaxFrameCameras; i++)
-    {
-        g_present_camera_cache[i].valid = false;
-        g_camera_follow_cache[i].valid = false;
-    }
-    g_frame_camera =
-        g_3d_camera_valid ? FindOrAddFrameCamera(g_3d_view, g_3d_projection) : -1;
     g_draws.clear();
-    /* The buffers a repeated present replays are about to be refilled. */
     g_frame_upload = FrameUploadState{};
     /* Episodes index into g_draws, so they cannot outlive it.  gra3dShadow.c
      * clears them too (via gra3dshadowClearProjectModel), but only while the
@@ -14579,13 +11911,17 @@ void ReiPan_RendererEndFrame(void)
     /* A malformed decoder path must not leave an unpublished vertex tail in
      * the frame stream.  Normal mesh scopes always commit before this point. */
     AbortActiveMeshStream();
-    SealCameraFollow();
     PumpEvents();
     ReiPanUi::Draw();
     ReiPanUi::EndFrame();
     ReiPanRml::Frame();
     presented = false;
-    present_due = g_frame_active && ShouldPresentFrame();
+    present_due = g_frame_active && !g_drop_frame && ShouldPresentFrame();
+    if (g_drop_frame)
+    {
+        ForgetSlotWrites();
+        g_drop_frame = false;
+    }
     if (g_frame_active && !present_due && !g_pause_capture_pending &&
         (!g_pending_texture_uploads.empty() ||
          HasPendingMeshCacheEntries()))
@@ -14613,7 +11949,7 @@ void ReiPan_RendererEndFrame(void)
     }
     if (g_frame_active && (present_due || g_pause_capture_pending))
     {
-        presented = PresentLogicalFrame();
+        presented = PresentFrame();
     }
     /* After the frame's own submit: the render pass has ended, so a copy pass
      * may read the depth texture.  Its own command buffer, so the present path
@@ -14624,10 +11960,7 @@ void ReiPan_RendererEndFrame(void)
         WriteSmokeShotIfDue();
     }
     g_frame_active = false;
-    /* This tick's geometry becomes the next one's "previous", or the pair is
-     * cleared if the snapshot never completed -- pairing tick N+1 with tick
-     * N-1 would blend across a frame that was never shown. */
-    FinishGeometrySnapshot();
+    g_prior_queued = false;
     FlushDrawSourceMetricsToProfiler();
     PublishStutterFrameNote();
     ReiPan_ProfilerEndFrame();
@@ -14635,81 +11968,78 @@ void ReiPan_RendererEndFrame(void)
     ReiPan_GsResetFrameMetrics();
 }
 
-/*
- * Present this logical frame's draw list again, re-recorded through whatever
- * camera is installed now -- ReiPan_RendererReprojectDraws() rewrites the mvp
- * of every eligible draw, and this puts the result on screen without the game
- * having simulated another tick.
- *
- * The frame's upload stage has to have run, which means EndFrame() had a
- * present due for it: everything replayed here is already in GPU buffers and
- * nothing in this path refills them.  Returns non-zero if a frame reached the
- * swapchain.
- */
-void ReiPan_RendererSetExtraPresents(int extra)
+float ReiPan_RendererDisplayRefresh(void)
 {
-    g_extra_presents = extra < 0 ? 0 : (extra > 3 ? 3 : extra);
-    ReiPan_PacingSetElastic(g_extra_presents > 0);
-}
-
-int ReiPan_RendererGetExtraPresents(void)
-{
-    return g_extra_presents;
-}
-
-void ReiPan_RendererSetPresentInterpolation(int enable)
-{
-    g_interpolate_presents = enable != 0;
-}
-
-int ReiPan_RendererGetPresentInterpolation(void)
-{
-    return g_interpolate_presents ? 1 : 0;
-}
-
-float ReiPan_RendererGetCameraMotion(void)
-{
-    return g_camera_motion;
-}
-
-void ReiPan_RendererSetGeometryInterpolation(int enable)
-{
-    g_interpolate_geometry = enable != 0;
-    if (!g_interpolate_geometry)
+    /* The window can move to another display, and a handheld changes its
+     * panel's rate on the fly. */
+    if (g_window != nullptr && g_refresh_poll-- <= 0)
     {
-        /* Stop paying for a snapshot the moment it stops being wanted, and do
-         * not leave a stale one to be blended against if it is turned back on
-         * several ticks later. */
-        InvalidateGeometrySnapshot();
-        g_geo_prev_draws.clear();
-        g_geo_prev_positions.clear();
-        g_geo_curr_draws.clear();
-        g_geo_curr_positions.clear();
+        g_refresh_poll = 30;
+        SDL_RunOnMainThread(ReadDisplayRefresh, nullptr, false);
+    }
+    return g_display_refresh.load();
+}
+
+uint64_t ReiPan_RendererDisplayWait(void)
+{
+    return g_display_wait_ticks;
+}
+
+void ReiPan_RendererDropFrame(void)
+{
+    g_drop_frame = true;
+}
+
+void ReiPan_RendererBeginTick(int keep)
+{
+    g_prior_put_back = keep != 0 && g_own_tick == g_slot_tick;
+    g_slot_tick++;
+    g_slot_keep = keep != 0;
+    if (g_prior_put_back)
+    {
+        std::swap(g_prior_texture, g_own_texture);
+        std::swap(g_prior_width, g_own_width);
+        std::swap(g_prior_height, g_own_height);
+        g_prior_tick = g_slot_tick;
+    }
+    g_own_tick = 0;
+}
+
+void ReiPan_RendererBeginRepeat(void)
+{
+    g_slot_repeat = true;
+    for (CaptureSlot &slot : g_capture_slots)
+    {
+        slot.result = SlotContents(slot);
+        slot.repeated = true;
+        slot.written_again = false;
+        if (slot.written_tick == g_slot_tick)
+        {
+            SetSlotContents(slot, slot.start);
+        }
     }
 }
 
-int ReiPan_RendererGetGeometryInterpolation(void)
+void ReiPan_RendererEndRepeat(void)
 {
-    return g_interpolate_geometry ? 1 : 0;
-}
-
-float ReiPan_RendererGetGeometryCoverage(void)
-{
-    return g_geometry_coverage;
-}
-
-int ReiPan_RendererGetMaxExtraPresents(void)
-{
-    /* In 60 Hz fields; a PAL tick is a little longer, which only ever rounds
-     * this menu figure down. */
-    return MaxPresentsPerTick(ReiPan_PacingLastVBlankWait() / 60.0) - 1;
-}
-
-int ReiPan_RendererRepeatPresent(void)
-{
-    /* The frame exactly as it was built.  The present loop uses the internal
-     * form, which can additionally hand the repeat a blended vertex buffer. */
-    return RepeatPresentAt(-1.0f) ? 1 : 0;
+    g_slot_repeat = false;
+    for (CaptureSlot &slot : g_capture_slots)
+    {
+        if (!slot.repeated)
+        {
+            /* First used in the repeat, which leaves nothing behind. */
+            slot.valid = false;
+            continue;
+        }
+        if (slot.texture != nullptr && slot.texture != slot.result.texture &&
+            slot.texture != slot.start.texture)
+        {
+            slot.spare.push_back(SlotContents(slot));
+        }
+        SetSlotContents(slot, slot.result);
+        slot.result = {};
+        slot.repeated = false;
+    }
 }
 
 /*
@@ -14781,7 +12111,19 @@ void ReiPan_RendererCaptureGsBlock(unsigned int dst_addr,
     point.draw_index = g_draws.size();
     point.dst_slot = dst_slot;
     point.src_slot = src_slot;
+    if (src_slot >= 0)
+    {
+        const CaptureSlot &src = g_capture_slots[(size_t)src_slot];
+        point.src_texture = src.texture;
+        point.src_w = src.tex_w;
+        point.src_h = src.tex_h;
+    }
     g_capture_points.push_back(point);
+    SlotWrite(dst_slot);
+    if (src_slot < 0)
+    {
+        DrawPriorPicture();
+    }
     /* Valid from the moment the capture is queued -- see the note in
      * DrawTexturedQuadImpl.  Both the destination texture and, for a slot to
      * slot copy, the source's validity were checked above, so the recorded
@@ -15271,146 +12613,6 @@ static bool ReversedDepthRow(float *z_scale, float *z_offset)
     return true;
 }
 
-/* Opens an anchor at NDC (x, y) -- the NDC the meshes are drawn in -- and view
- * depth `w`, under the live camera.  The z is the meshes' own depth row, the
- * same rebuild the clip-space bridges do: CameraFollowTransform() needs it to
- * find the world point again. */
-static void ArmQuadAnchor(float ndc_x, float ndc_y, float w, float gain)
-{
-    float z_scale;
-    float z_offset;
-
-    g_quad_anchor_armed = false;
-    if (!g_frame_active || !(w > 0.0f) || !std::isfinite(ndc_x) ||
-        !std::isfinite(ndc_y) || !std::isfinite(w) || !std::isfinite(gain) ||
-        !ReversedDepthRow(&z_scale, &z_offset))
-    {
-        return;
-    }
-
-    g_quad_anchor[0] = ndc_x * w;
-    g_quad_anchor[1] = ndc_y * w;
-    g_quad_anchor[2] = w * z_scale + z_offset;
-    g_quad_anchor[3] = w;
-    g_quad_anchor_gain = gain;
-    std::memcpy(g_quad_anchor_view_projection, g_3d_view_projection,
-                sizeof(g_quad_anchor_view_projection));
-    g_quad_anchor_camera = g_frame_camera;
-    g_quad_anchor_armed = true;
-}
-
-void ReiPan_RendererBeginAnchor(const float *clip, float gain)
-{
-    g_quad_anchor_armed = false;
-    if (clip != nullptr && clip[3] > 0.0f)
-    {
-        ArmQuadAnchor(clip[0] / clip[3], clip[1] / clip[3], clip[3], gain);
-    }
-}
-
-void ReiPan_RendererBeginScreenAnchor(float x, float y, float view_depth)
-{
-    /* Where a quad written at (x, y) ends up: BuildQuadVertices()'s mapping,
-     * then the fit ApplyOriginalAspectToVertices() gives the 640x448 frame.
-     * That lands on the meshes' NDC because their projection is widened by
-     * the same view extend the fit divides out. */
-    ArmQuadAnchor(ScreenXToClip(x) / g_view_extend_x,
-                  ScreenYToClip(y) / g_view_extend_y, view_depth, 1.0f);
-}
-
-void ReiPan_RendererEndAnchor(void)
-{
-    g_quad_anchor_armed = false;
-}
-
-void ReiPan_RendererBeginScissorAnchor(const float *clip)
-{
-    float z_scale;
-    float z_offset;
-
-    g_scissor_anchor_armed = false;
-    if (clip == nullptr || !g_frame_active || !(clip[3] > 0.0f) ||
-        !std::isfinite(clip[0]) || !std::isfinite(clip[1]) ||
-        !std::isfinite(clip[3]) || !ReversedDepthRow(&z_scale, &z_offset))
-    {
-        return;
-    }
-    g_scissor_anchor[0] = clip[0];
-    g_scissor_anchor[1] = clip[1];
-    g_scissor_anchor[2] = clip[3] * z_scale + z_offset;
-    g_scissor_anchor[3] = clip[3];
-    g_scissor_anchor_camera = g_frame_camera;
-    g_scissor_anchor_armed = true;
-}
-
-void ReiPan_RendererEndScissorAnchor(void)
-{
-    g_scissor_anchor_armed = false;
-}
-
-void ReiPan_RendererSetSkyCamera(const float *rotation, const float *screen,
-                                 float frame_x, float frame_y)
-{
-    g_sky_follow.valid = false;
-    if (rotation == nullptr || screen == nullptr || !g_frame_active ||
-        !MatrixIsFinite(rotation) || !MatrixIsFinite(screen))
-    {
-        return;
-    }
-
-    /* A point's x, y and w on the GS come out of the screen matrix's columns
-     * 0, 1 and 3, and only its rows 0..2 may feed them: then the matrix
-     * projects a direction the same way it projects any point along it, and
-     * a camera-centred grid is all directions.  True of every view->screen
-     * matrix g3dCalcViewScreenMatrixPerspective() builds; anything else is
-     * not a sky this can follow. */
-    if (screen[12] != 0.0f || screen[13] != 0.0f || screen[15] != 0.0f)
-    {
-        return;
-    }
-
-    double rot[9];
-    double proj[9];
-    for (int row = 0; row < 3; row++)
-    {
-        for (int col = 0; col < 3; col++)
-        {
-            rot[row * 3 + col] = rotation[row * 4 + col];
-        }
-        proj[row * 3 + 0] = screen[row * 4 + 0];
-        proj[row * 3 + 1] = screen[row * 4 + 1];
-        proj[row * 3 + 2] = screen[row * 4 + 3];
-    }
-
-    /* GS pixels -> 640x448 frame (less frame_x / frame_y) -> NDC
-     * (ScreenXToClip() / ScreenYToClip()) -> the window fit, all on
-     * homogeneous (x w, y w, w). */
-    const double ex = g_view_extend_x;
-    const double ey = g_view_extend_y;
-    const double fit[9] = {
-        2.0 / ((double)kLogicalWidth * ex), 0.0, 0.0,
-        0.0, -2.0 / ((double)kLogicalHeight * ey), 0.0,
-        (-2.0 * frame_x / (double)kLogicalWidth - 1.0) / ex,
-        (2.0 * frame_y / (double)kLogicalHeight + 1.0) / ey,
-        1.0,
-    };
-
-    MulMatrix3(g_sky_follow.to_screen, rot, proj);
-    MulMatrix3(g_sky_follow.to_screen, g_sky_follow.to_screen, fit);
-    g_sky_follow.valid =
-        InvertMatrix3(g_sky_follow.to_screen, g_sky_follow.from_screen);
-}
-
-void ReiPan_RendererBeginSkyLayer(void)
-{
-    g_sky_layer_armed = g_sky_follow.valid;
-}
-
-void ReiPan_RendererEndSkyLayer(void)
-{
-    g_sky_layer_armed = false;
-}
-
 static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
                                  const sceGsTex1 *tex1,
                                  const float *xy,
@@ -15496,6 +12698,7 @@ static void DrawTexturedQuadImpl(const sceGsTex0 *tex0,
             point.dst_slot = slot_index;
             point.src_slot = -1;            /* the live colour target */
             g_capture_points.push_back(point);
+            DrawPriorPicture();
             /* Valid from here, not from when the copy is recorded at present:
              * the capture precedes this draw in the ordered stream, so by the
              * time the GPU runs the draw the slot holds the frame.  Waiting for
@@ -16158,8 +13361,6 @@ void ReiPan_RendererDrawFinderMask(int alpha, float offset_x, float offset_y)
     point.draw_index = queued_before;
     point.dst_slot = slot_index;
     point.src_slot = -1;                    /* the live colour target */
-    // The surround must sample this present before it is darkened or tinted.
-    point.every_present = true;
     g_capture_points.push_back(point);
     /* Valid from here rather than from when RecordGsCapture() runs: the
      * capture precedes this draw in the ordered stream, so by the time the GPU
@@ -16273,6 +13474,7 @@ int ReiPan_RendererBeginWorkFrame(unsigned int addr, int logical_w,
         return 0;
     }
 
+    SlotWrite(slot_index);
     /* Valid from here, as a capture is: the passes that fill it precede, in
      * the ordered stream, every draw that samples it. */
     slot.valid = true;
@@ -16637,7 +13839,6 @@ int ReiPan_RendererDrawDither0x41(const sceGsTex0 *tex0, const sceGsTex1 *tex1,
     point.draw_index = draw_index;
     point.dst_slot = slot;
     point.src_slot = -1;
-    point.every_present = true;
     point.dither041 = true;
     g_capture_points.push_back(point);
     g_scene_capture_count++;
@@ -16989,13 +14190,9 @@ void ReiPan_RendererDrawClipLine(const float *positions,
     {
         return;
     }
-    /* Divided through by w, but still a projective point under the live
-     * camera, so it follows a reprojected one like any clip-space bridge
-     * (DrawCommand::follow). */
     QueueTriangleList(g_white_texture, 1, 1, vertices, 6,
                       depth_test != 0, depth_test != 0, false, nullptr,
-                      nullptr, DRAW_SOURCE_GENERIC, reversed,
-                      reversed ? CAMERA_FOLLOW_CLIP : CAMERA_FOLLOW_NONE);
+                      nullptr, DRAW_SOURCE_GENERIC, reversed);
 }
 
 void ReiPan_RendererDrawWorldLine(const float *positions,
@@ -17320,51 +14517,6 @@ void ReiPan_RendererSet3DViewProjection(const float *view,
     }
 
     Install3DCamera(view, projection);
-    g_frame_camera = FindOrAddFrameCamera(view, projection);
-}
-
-/* ==========================================================================
- *  Camera reprojection
- *
- *  The game simulates at a fixed 30 Hz -- one GPhaseSysMain() iteration is one
- *  animation step, one physics step and one input sample, with no delta time
- *  anywhere in the engine -- so extra presented frames cannot come from running
- *  it faster.  They come from re-aiming the frame that has already been built.
- *
- *  Every 3D draw carries both its own `model` and the `mvp` that was
- *  model * view_projection when it was queued, so a second camera needs one
- *  matrix product per draw and no vertex work at all: positions are model-space
- *  and the transform is a uniform (see mesh.vert.hlsl).
- * ======================================================================== */
-
-int ReiPan_RendererHavePreviousCamera(void)
-{
-    return (g_prev_3d_camera_valid && g_3d_camera_valid) ? 1 : 0;
-}
-
-int ReiPan_RendererBlendCameraFromPrevious(float t, float *view,
-                                           float *projection)
-{
-    if (view == nullptr || projection == nullptr ||
-        !ReiPan_RendererHavePreviousCamera() ||
-        !CameraCanInterpolate(g_prev_3d_view, g_prev_3d_projection,
-                             g_3d_view, g_3d_projection))
-    {
-        return 0;
-    }
-
-    return BlendCameraBetween(g_prev_3d_view, g_prev_3d_projection, g_3d_view,
-                              g_3d_projection, t, view, projection)
-               ? 1
-               : 0;
-}
-
-int ReiPan_RendererReprojectDraws(const float *view, const float *projection)
-{
-    /* The camera alone: every draw keeps the transform the frame built it
-     * with.  The present loop uses the internal form, which can additionally
-     * move a rigidly bound block toward this frame's pose. */
-    return ReprojectDrawsAt(view, projection, -1.0f);
 }
 
 void ReiPan_RendererSetFog(int enable,
@@ -17544,17 +14696,11 @@ static void DrawClipTrianglesImpl(const sceGsTex0 *tex0,
          * game writes is GREATER/AREF=0, GEQUAL/AREF=1 or ALWAYS, so the
          * strictest cutoff reachable is "discard fully transparent" and no
          * value in the ROM can blank a primitive.
-         *
-         * Projected through the live camera on the CPU, so a present under
-         * an in-between camera has to carry it across (DrawCommand::follow).
-         * Only with a reversed z: that is the meshes' own depth row, which
-         * the re-aiming needs to find the world point again.
          */
         QueueTriangleList(texture, texture_width, texture_height,
                           vertices.data(), (int)vertices.size(),
                           depth_test != 0, depth_test != 0, false, nullptr,
-                          g_gs_alpha_test, source, reversed,
-                          reversed ? CAMERA_FOLLOW_CLIP : CAMERA_FOLLOW_NONE);
+                          g_gs_alpha_test, source, reversed);
     }
 }
 
@@ -18457,7 +15603,6 @@ unsigned int ReiPan_RendererBeginMeshStream(const sceGsTex0 *tex0,
     pending.command.mag_linear = true;
     pending.command.preserve_original_aspect = false;
     pending.command.transform_mesh = true;
-    pending.command.stream_source = source;
     TagShadowPass(pending.command);
     SnapshotFragmentLights(pending.command, fragment_lights);
     ApplyGsDrawEnv(pending.command);
@@ -18599,7 +15744,6 @@ void ReiPan_RendererCommitMeshStream(unsigned int stream)
         vertex_count <= std::numeric_limits<Uint32>::max())
     {
         g_mesh_stream.command.vertex_count = (Uint32)vertex_count;
-        g_mesh_stream.command.clipped = g_mesh_stream.clipped_triangles != 0;
         g_draws.push_back(g_mesh_stream.command);
         g_mesh_direct_stream_vertices += vertex_count;
     }

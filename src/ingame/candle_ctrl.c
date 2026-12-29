@@ -43,6 +43,7 @@
 #include "system/os/sys_heap.h"                         // GetSystemHeapWrkP
 #include "system/os/system.h"                           // GetFrameTimeScale, GetPALMode
 #include "graphics/graph2d/fade.h"
+#include "reipan/os/reipan_step.h"                      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -438,6 +439,9 @@ void CandleAnimeNormal::CheckGrade(CandleControl *ctrl)
 {
     CandleAnimeStatus *next;
 
+    if (ReiPan_StepMoving())            // PC: only a tick decides
+        return;
+
     if (ctrl->grade < ctrl->GetGrade())
     {
         if (ctrl->GetGrade() == CANDLE_GRADE_OUT)
@@ -472,13 +476,14 @@ void CandleAnimeNormal::CheckGrade(CandleControl *ctrl)
 void CandleAnimeNormal::Update(CandleControl *ctrl)
 {
     float a = GetAlpha(0, CANDLE_KIND_GLOW);
+    float n = ReiPan_StepOver(10.0f);   // PC: 10 in a tick
 
-    candle_flame_b     = candle_flame_b + (128.0f - candle_flame_b) / 10.0f;
-    candle_alpha[0][1] = a + (candle_base_alpha - a) / 10.0f;
-    candle_flame_sx    = candle_flame_sx + (1.0f - candle_flame_sx) / 10.0f;
-    candle_flame_sy    = candle_flame_sy + (1.0f - candle_flame_sy) / 10.0f;
-    candle_flame_r     = candle_flame_r + (128.0f - candle_flame_r) / 10.0f;
-    candle_flame_g     = candle_flame_g + (128.0f - candle_flame_g) / 10.0f;
+    candle_flame_b     = candle_flame_b + (128.0f - candle_flame_b) / n;
+    candle_alpha[0][1] = a + (candle_base_alpha - a) / n;
+    candle_flame_sx    = candle_flame_sx + (1.0f - candle_flame_sx) / n;
+    candle_flame_sy    = candle_flame_sy + (1.0f - candle_flame_sy) / n;
+    candle_flame_r     = candle_flame_r + (128.0f - candle_flame_r) / n;
+    candle_flame_g     = candle_flame_g + (128.0f - candle_flame_g) / n;
     candle_alpha[0][2] = candle_alpha[0][1];
     candle_alpha[0][3] = candle_alpha[0][1];
     Flicker(ctrl, 0);
@@ -621,7 +626,7 @@ void CandleAnimeChange::Update(CandleControl *ctrl)
         candle_fire = 0.0f;
         done        = 1;
     }
-    if (255.0f <= candle_time && done)
+    if (255.0f <= candle_time && done && !ReiPan_StepMoving())      // PC: only a tick decides
     {
         ctrl->UpdateGrade();
         ctrl->SetState(CandleAnimeNormalGet());
@@ -1125,11 +1130,34 @@ void CandleControl::SetState(CandleAnimeStatus *state)
 {
     if (this->state == state)
         return;
+    if (ReiPan_StepMoving())            // PC: only a tick decides
+        return;
     if (this->state != nullptr)
         this->state->End(this);
     this->state = state;
     state->Begin(this);
     this->state->Work(this);
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. A picture between two ticks: the tick's own Work has run
+// again and left the timers at the next tick; the state's curves once more, a
+// part p of a tick after this one. Taken back with the rest of the picture.
+
+void CandleControl::DrawAhead(float p)
+{
+    float back = (1.0f - p) * GetFrameTimeScale();
+
+    if (state == CandleAnimeFadeWaitGet())
+        return;                         // draws nothing
+    ReiPan_StepMoveBegin();
+    candle_time -= back;
+    candle_flicker_time -= back;
+    if (candle_flicker_time < 0.0f)
+        candle_flicker_time = 0.0f;     // a new target: rests on the last one
+    candle_se_done = 1;
+    state->Update(this);
+    ReiPan_StepMoveEnd();
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1149,6 +1177,8 @@ void CandleControl::Draw()
         return;
 
     state->Work(this);
+    if (ReiPan_StepAhead() > 0.0f)      // PC
+        DrawAhead(ReiPan_StepAhead());
     if (ingame_wrk.plyr_wrk->flags & PLYR_FLG_800000)
         return;
 

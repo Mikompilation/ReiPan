@@ -99,6 +99,15 @@ void PhotoWrk288Main(PHOTO_WRK_288 *w)
         w->ent[i].Work();
 }
 
+// PC: part of a frame on.
+
+void PhotoWrk288Between(PHOTO_WRK_288 *w, float k)
+{
+    PhotoPulseBetween(&w->pulse, k);
+    for (int i = 1; i < PHOTO288_ENT_NUM; i++)
+        PhotoPulseBetween(&w->ent[i], k);
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // Outside the real camera: four corner marks closing in as the pulse rises
 // (by level, else corner_a / corner_b), then each shown icon 1..12 sliding
@@ -345,6 +354,16 @@ void PhotoWrk180Main(PHOTO_WRK_180 *w)
         w->rate = 1.0f;
 }
 
+// PC: part of a frame on.
+
+void PhotoWrk180Between(PHOTO_WRK_180 *w, float k)
+{
+    float rate = ((ingame_wrk.plyr_wrk->flags & PLYR_FLG_000020) == 0) ? -0.2f : 0.2f;
+
+    PhotoWrkVarBetween(&w->wave, k);
+    w->rate = PhotoStepClamp(w->rate + rate * k, 0.0f, 1.0f);
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // At the finder point: sprite 0 in the fixed colour, sprite 1 in group 1,
 // sprite 0 again in group 0, and four ripple rings of sprite 0 in group 2
@@ -556,6 +575,11 @@ void PHOTO_WRK_1E8::Drain(u_char chr)
 // starts when a step change lands on 100 %, the ramp follows the mode.
 // FF3 0x001c2748.
 
+
+// PC: the charges the last Main left, and what they had gained by then.
+static int photo_charge_was[2];
+static int photo_charge_gain[2];
+
 void PHOTO_WRK_1E8::Main(int max)
 {
     int   d1 = 0, d2 = 0;
@@ -664,6 +688,35 @@ void PHOTO_WRK_1E8::Main(int max)
         if (1.0f < ramp)
             ramp = 1.0f;
     }
+
+    photo_charge_gain[0] = charge - photo_charge_was[0];        // PC
+    photo_charge_gain[1] = charge2 - photo_charge_was[1];
+    photo_charge_was[0]  = charge;
+    photo_charge_was[1]  = charge2;
+}
+
+// PC: part of a frame on. A charge that is filling or draining goes on as fast
+// as it did in the tick, but fills or loses no step: those have their sounds.
+
+void PHOTO_WRK_1E8::Between(float k)
+{
+    int *c[2] = { &charge, &charge2 };
+
+    for (int i = 0; i < 2; i++)
+    {
+        int gain = photo_charge_gain[i];
+        int lo   = *c[i] - *c[i] % PHOTO_CHARGE_STEP;
+
+        // a jump is no speed: a shot, a reset, a full step at once
+        if (gain == 0 || gain > PHOTO_CHARGE_STEP / 4 || gain < -PHOTO_CHARGE_STEP / 4 || *c[i] != photo_charge_was[i]
+            || (gain > 0 && IsMax()))
+            continue;
+        *c[i] = (int)PhotoStepClamp((float)*c[i] + (float)gain * k, (float)lo, (float)(lo + PHOTO_CHARGE_STEP - 1));
+    }
+    PhotoWrkVarBetween(&fade, k);
+    flash = PhotoStepClamp(flash - 0x1.555554p-4f * k, 0.0f, 1.0f);
+    if (mode != 0)
+        ramp = PhotoStepClamp(ramp + 0x1.999998p-3f * k, 0.0f, 1.0f);
 }
 
 // ──────────────────────────────────────────────────────────────────────

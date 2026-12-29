@@ -60,6 +60,7 @@
 #include "reipan/reipan_memory.h"       // PC: ReiPan_GetHostPointer
 #include "reipan/rendering/reipan_renderer.h"   // PC: the 2D quad and clip-space line bridges
 #include "reipan/rendering/reipan_graph3d.h"    // PC: ReiPan_Graph3dDrawEffectQuad
+#include "reipan/replay/reipan_replay.h"        // PC: ReiPan_ReplayValue
 
 // rdata 0x36f240.. / 0x36f2c0..: FF3 wraps with the exact float pi (FF2 3.1415925).
 #define EFF_PI      3.1415927f
@@ -1415,7 +1416,8 @@ void CheckPointDepth(PP_JUDGE *ppj, int probe_slot)
         clip += (u_int)(iv[2] - 0xff) > 0xfff00;
         if (clip == 0)
         {
-            const int occluded = ReiPan_RendererQueryPointOccluded(probe_slot + i, ppj->p[i]);
+            int occluded = ReiPan_RendererQueryPointOccluded(probe_slot + i, ppj->p[i]);
+            ReiPan_ReplayValue(REIPAN_REPLAY_DEPTH, &occluded, sizeof(occluded));
             clip = occluded > 0; // No completed host probe yet: retain the on-screen fallback.
         }
         ppj->result[i] = (clip == 0);

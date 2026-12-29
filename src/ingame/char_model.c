@@ -48,6 +48,7 @@
 #include "graphics/effect/effect_sub.h" // Vector2Rot
 
 #include "ingame/char_model_dat.inc"    // char_scr_tbl, char_joint_tbl, char_bounds_tbl, char_bounds_dflt
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -1090,9 +1091,9 @@ void CharPlayerModel::FootIk()
     else
     {
         dl = lfloor[1] - foot_y[0];
-        foot_y[0] += dl * 0.3f;
+        foot_y[0] += dl * ReiPan_StepEase(0.3f);    // PC: StepEase
         dr = rfloor[1] - foot_y[1];
-        foot_y[1] += 0.3f * dr;
+        foot_y[1] += ReiPan_StepEase(0.3f) * dr;
         if (fabsf(dl) > 5.0f || fabsf(dr) > 5.0f)
         {
             foot_on = 0;
@@ -1394,6 +1395,7 @@ void CharPlayerModel::SetIdleFrame()
     {
         mc->SetFrame(GetIdleFrame());
         mc->speed = 0.0f;
+        mc->set   = 1;                  // PC
     }
 }
 

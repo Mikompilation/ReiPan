@@ -71,6 +71,16 @@ extern int draw_en_37127c;          // current leaf phase != 0x22
 int  IngameGetDrawFlags(void);      // IngameDrawSub's skip flags of this frame
 int  IngameMain(u_int skip);        // per-frame game step; 1 when a phase change is requested
 void IngameDrawSub(u_int skip);     // per-frame game draw
+// PC: what moves in a picture between two ticks; skip: IngameMain's of that tick
+void IngameMainBetween(u_int skip);
+// PC: a phase's tick is about to draw (ReiPan_BetweenMark). In the pictures
+// between it and the next, `move` goes on by the share and then `draw` draws what
+// the tick does; nullptr: nothing moves by itself. No mark, or one taken back
+// (IngameBetweenDrop): the tick's picture stays.
+void IngameBetweenMark(void (*move)(void), void (*draw)(void));
+void IngameBetweenDrop(void);
+int  IngameBetweenHas(void);
+void IngameBetweenRun(void);
 void IngameNewGameReset(void);
 int  IngameMainInit(void);           // init_Story_Main: 1
 int  IngameInit(void);

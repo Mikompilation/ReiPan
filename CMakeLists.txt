@@ -63,6 +63,21 @@ set(REIPAN_INCLUDE_DIRS
 # were compiled as C++ on the PS2 as well, so every translation unit builds as C++.
 set_source_files_properties(${REIPAN_TRANSLATION_UNITS} PROPERTIES LANGUAGE CXX)
 
+# The game's own files, apart from the platform's and the sound threads', stand
+# together between two marker files: the linker keeps static variables in this
+# order, and reipan_rewind.cpp takes those in between back as one block.  Their
+# `new` comes from the heap it looks after (pc_prefix.h).
+set(REIPAN_GAME_UNITS ${REIPAN_TRANSLATION_UNITS})
+list(FILTER REIPAN_GAME_UNITS EXCLUDE REGEX "/src/(reipan|sdk|system/iop)/")
+set(REIPAN_REWIND_FIRST "${CMAKE_CURRENT_SOURCE_DIR}/src/reipan/os/reipan_rewind_first.cpp")
+set(REIPAN_REWIND_LAST "${CMAKE_CURRENT_SOURCE_DIR}/src/reipan/os/reipan_rewind_last.cpp")
+list(REMOVE_ITEM REIPAN_SOURCES
+    ${REIPAN_GAME_UNITS} ${REIPAN_REWIND_FIRST} ${REIPAN_REWIND_LAST})
+list(PREPEND REIPAN_SOURCES
+    ${REIPAN_REWIND_FIRST} ${REIPAN_GAME_UNITS} ${REIPAN_REWIND_LAST})
+set_property(SOURCE ${REIPAN_GAME_UNITS} APPEND PROPERTY
+    COMPILE_DEFINITIONS REIPAN_GAME_UNIT=1)
+
 add_executable(ReiPan ${REIPAN_SOURCES} ${APP_ICON_RESOURCE_WINDOWS})
 add_dependencies(ReiPan compile_shaders)
 target_include_directories(ReiPan PRIVATE ${REIPAN_INCLUDE_DIRS})

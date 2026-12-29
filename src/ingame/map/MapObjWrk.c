@@ -168,6 +168,16 @@ int MapObjGetNoByPut(MAP_PUT *put)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3.
+
+MAP_OBJ_WRK *MapObjWrkAt(int i)
+{
+    if (i < 0 || i >= MAP_OBJ_WRK_NUM || map_obj_wrk[i].put == nullptr || map_obj_wrk[i].list < 0)
+        return nullptr;
+    return &map_obj_wrk[i];
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // Per frame: each shown object takes its row's current alpha; a looping
 // one restarts the row's motion when it ends.
 // FF3 0x001f8db8.

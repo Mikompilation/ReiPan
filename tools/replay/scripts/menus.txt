@@ -1,0 +1,18 @@
+# In and out of the menu, with play in between: the changes between play and
+# another phase.  See walk.txt for the format.  The pause screen (select) is the
+# port's own and does not listen to a script.
+
+boot  30    100000  cross tap=40
+boot  50    100000  left tap=40
+boot  60    100000  start tap=90
+
+play  30    90      square turn=90
+play  100   102     start
+play  160   260     triangle tap=20
+play  280   330     square turn=90
+play  340   342     start
+play  400   500     triangle tap=20
+play  520   600     square turn=90
+play  610   612     triangle
+play  660   760     circle tap=20
+play  780   1200    square turn=120

@@ -8,7 +8,7 @@
 // they decode the same units and queue renderer draws (reipan_renderer.cpp,
 // MioPan's renderer): preset (pre-lit) meshes with their baked colours plus the
 // realtime light the VU1 added on top, realtime meshes lit through the VU1's
-// own kernels (gra3dCalcVu1VertexColor over gra3dSnapshotVu1Lighting), textures
+// own kernels (MeshLighter over gra3dSnapshotVu1Lighting), textures
 // resolved by TEX0 from emulated GS memory, which the TRI2 / GS image units fill.
 //
 // What differs from MioPan: MioPan's SGD structs held self-relative pointers
@@ -36,6 +36,9 @@
 #include <cstring>
 #include <limits>
 #include <cstdlib>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include <unordered_map>
 #include <vector>
 
@@ -1050,6 +1053,265 @@ const float *RuntimeVectorNormal(const _VECTORADDRESS *vector_data,
 }
 
 /*
+ * gra3dCalcVu1VertexColor() for the many vertices of one mesh, with the colour
+ * as the renderer wants it (Ps2ColorFloat(), alpha last).
+ *
+ * The same sums in the same order, so the same bits: three lights at a time
+ * where the kernels take them in turn, and a light that adds nothing -- no
+ * colour, behind the vertex, outside its cone -- is left out of the last step.
+ * The world transform is read once, so it must be in place by then.
+ */
+class MeshLighter
+{
+public:
+    explicit MeshLighter(const GRA3DVU1LIGHTSNAPSHOT &light);
+    void Light(float *out, const float *vertex, const float *normal,
+               const float *seed) const;
+
+private:
+    const GRA3DVU1LIGHTSNAPSHOT &light_;
+#if defined(__x86_64__) || defined(_M_X64)
+    struct Lanes
+    {
+        __m128 x, y, z;
+    };
+    static Lanes Turn(const float (*v)[4]);
+    static __m128 Dot(const Lanes &l, __m128 x, __m128 y, __m128 z);
+    static int Coloured(const float (*a)[4], const float (*b)[4]);
+
+    __m128 world_[4];
+    Lanes direct_, half_, spot_pos_, spot_dir_, point_pos_;
+    __m128 point_dot_y_;
+    __m128 ambient_, most_, alpha_;
+    int directs_, spots_, points_;      /* a bit for each that has a colour */
+    bool grey_;
+#endif
+};
+
+#if defined(__x86_64__) || defined(_M_X64)
+MeshLighter::Lanes MeshLighter::Turn(const float (*v)[4])
+{
+    return {_mm_setr_ps(v[0][0], v[1][0], v[2][0], 0.0f),
+            _mm_setr_ps(v[0][1], v[1][1], v[2][1], 0.0f),
+            _mm_setr_ps(v[0][2], v[1][2], v[2][2], 0.0f)};
+}
+
+inline __m128 MeshLighter::Dot(const Lanes &l, __m128 x, __m128 y, __m128 z)
+{
+    return _mm_add_ps(_mm_add_ps(_mm_mul_ps(l.x, x), _mm_mul_ps(l.y, y)),
+                      _mm_mul_ps(l.z, z));
+}
+
+int MeshLighter::Coloured(const float (*a)[4], const float (*b)[4])
+{
+    int lanes = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        for (int c = 0; c < 3; c++)
+        {
+            lanes |= (a[i][c] != 0.0f || b[i][c] != 0.0f) ? 1 << i : 0;
+        }
+    }
+    return lanes;
+}
+
+MeshLighter::MeshLighter(const GRA3DVU1LIGHTSNAPSHOT &light) : light_(light)
+{
+    const float (*world)[4] = gra3dGetTransformRef(GRA3DTS_WORLD);
+    for (int row = 0; row < 4; row++)
+    {
+        world_[row] = _mm_setr_ps(world[row][0], world[row][1], world[row][2], 0.0f);
+    }
+    direct_ = Turn(light.avDirLightDif);
+    half_ = Turn(light.avDirLightSpc);
+    spot_pos_ = Turn(light.avSpotPos);
+    spot_dir_ = Turn(light.avSpotDir);
+    point_pos_ = Turn(light.avPointPos);
+    /* Lane 2 reads light 1's y, as the kernel does. */
+    point_dot_y_ = _mm_setr_ps(light.avPointPos[0][1], light.avPointPos[1][1],
+                               light.avPointPos[1][1], 0.0f);
+    ambient_ = _mm_setr_ps(light.vAmbient[0], light.vAmbient[1], light.vAmbient[2], 0.0f);
+    most_ = _mm_set1_ps(light.vAmbient[3]);
+    alpha_ = _mm_setr_ps(0.0f, 0.0f, 0.0f, light.avDirColDif[0][3]);
+    directs_ = Coloured(light.avDirColDif, light.avDirColSpc);
+    spots_ = (light.aiConfig[0] & 1) != 0
+                 ? Coloured(light.avSpotColDif, light.avSpotColSpc) : 0;
+    points_ = (light.aiConfig[0] & 2) != 0
+                  ? Coloured(light.avPointColDif, light.avPointColSpc) : 0;
+    grey_ = gra3dIsMonotoneDrawEnable() != 0;
+}
+
+inline void MeshLighter::Light(float *out, const float *vertex, const float *normal,
+                               const float *seed) const
+{
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const auto turned = [&](const float *v) {
+        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(v[0]), world_[0]),
+                                     _mm_mul_ps(_mm_set1_ps(v[1]), world_[1])),
+                          _mm_mul_ps(_mm_set1_ps(v[2]), world_[2]));
+    };
+
+    float n[4];
+    _mm_storeu_ps(n, turned(normal));
+    const float length2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    const float q = length2 > 0.0f ? 1.0f / sqrtf(length2) : 0.0f;
+    const __m128 nx = _mm_set1_ps(n[0] * q);
+    const __m128 ny = _mm_set1_ps(n[1] * q);
+    const __m128 nz = _mm_set1_ps(n[2] * q);
+
+    __m128 sum = zero;
+    if (seed != nullptr)
+    {
+        const float grey = grey_ ? (seed[0] + seed[1] + seed[2]) / 3.0f : 0.0f;
+        sum = grey_ ? _mm_setr_ps(grey, grey, grey, 0.0f)
+                    : _mm_setr_ps(seed[0], seed[1], seed[2], 0.0f);
+    }
+    sum = _mm_add_ps(sum, ambient_);
+
+    alignas(16) float a[4];
+    alignas(16) float b[4];
+    /* sum += colour * a + shine * b, for each light in `lanes`. */
+    const auto add = [&](int lanes, const float (*colour)[4], const float (*shine)[4]) {
+        for (int i = 0; i < 3; i++)
+        {
+            if ((lanes & (1 << i)) != 0)
+            {
+                sum = _mm_add_ps(
+                    sum, _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(colour[i]), _mm_set1_ps(a[i])),
+                                    _mm_mul_ps(_mm_loadu_ps(shine[i]), _mm_set1_ps(b[i]))));
+            }
+        }
+    };
+
+    if (directs_ != 0)
+    {
+        const __m128 nd = _mm_max_ps(zero, Dot(direct_, nx, ny, nz));
+        __m128 ns = _mm_max_ps(zero, Dot(half_, nx, ny, nz));
+        ns = _mm_mul_ps(ns, ns);
+        ns = _mm_mul_ps(ns, ns);
+        ns = _mm_mul_ps(ns, ns);
+        _mm_store_ps(a, nd);
+        _mm_store_ps(b, ns);
+        add(directs_ & _mm_movemask_ps(_mm_or_ps(_mm_cmpneq_ps(nd, zero),
+                                                 _mm_cmpneq_ps(ns, zero))),
+            light_.avDirColDif, light_.avDirColSpc);
+    }
+
+    if ((spots_ | points_) != 0)
+    {
+        float p[4];
+        _mm_storeu_ps(p, _mm_add_ps(turned(vertex), world_[3]));
+        const __m128 px = _mm_set1_ps(p[0]);
+        const __m128 py = _mm_set1_ps(p[1]);
+        const __m128 pz = _mm_set1_ps(p[2]);
+
+        if (spots_ != 0)
+        {
+            const Lanes l = {_mm_sub_ps(spot_pos_.x, px), _mm_sub_ps(spot_pos_.y, py),
+                             _mm_sub_ps(spot_pos_.z, pz)};
+            const __m128 len2 = Dot(l, l.x, l.y, l.z);
+            const __m128 inverse = _mm_div_ps(one, len2);
+            const __m128 along = _mm_max_ps(zero, Dot(spot_dir_, l.x, l.y, l.z));
+            __m128 cone = _mm_sub_ps(_mm_mul_ps(_mm_mul_ps(along, along), inverse),
+                                     _mm_loadu_ps(light_.vSpotIntens));
+            cone = _mm_mul_ps(_mm_max_ps(zero, cone), _mm_loadu_ps(light_.vSpotIntensB));
+            __m128 facing = _mm_max_ps(zero, Dot(l, nx, ny, nz));
+            facing = _mm_mul_ps(_mm_mul_ps(facing, _mm_loadu_ps(light_.vSpotBTimes)), inverse);
+            facing = _mm_min_ps(one, facing);
+            const int lanes = spots_ &
+                _mm_movemask_ps(_mm_and_ps(
+                    _mm_cmpnle_ps(len2, zero),
+                    _mm_and_ps(_mm_cmpneq_ps(cone, zero), _mm_cmpneq_ps(facing, zero))));
+            if (lanes != 0)
+            {
+                __m128 e = _mm_mul_ps(facing, facing);
+                e = _mm_mul_ps(e, e);
+                e = _mm_mul_ps(e, e);
+                alignas(16) float c[4];
+                _mm_store_ps(a, _mm_mul_ps(facing, cone));
+                _mm_store_ps(b, e);
+                _mm_store_ps(c, cone);
+                for (int i = 0; i < 3; i++)
+                {
+                    if ((lanes & (1 << i)) != 0)
+                    {
+                        sum = _mm_add_ps(
+                            sum,
+                            _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(light_.avSpotColDif[i]),
+                                                  _mm_set1_ps(a[i])),
+                                       _mm_mul_ps(_mm_mul_ps(_mm_loadu_ps(light_.avSpotColSpc[i]),
+                                                             _mm_set1_ps(c[i])),
+                                                  _mm_set1_ps(b[i]))));
+                    }
+                }
+            }
+        }
+
+        if (points_ != 0)
+        {
+            const Lanes l = {_mm_sub_ps(point_pos_.x, px), _mm_sub_ps(point_pos_.y, py),
+                             _mm_sub_ps(point_pos_.z, pz)};
+            const __m128 len2 = Dot(l, l.x, l.y, l.z);
+            const __m128 inverse = _mm_div_ps(one, len2);
+            const Lanes d = {l.x, _mm_sub_ps(point_dot_y_, py), l.z};
+            __m128 facing = _mm_max_ps(zero, Dot(d, nx, ny, nz));
+            facing = _mm_mul_ps(_mm_mul_ps(facing, _mm_loadu_ps(light_.vPointBTimes)), inverse);
+            facing = _mm_min_ps(one, facing);
+            __m128 e = _mm_mul_ps(facing, facing);
+            e = _mm_mul_ps(e, e);
+            _mm_store_ps(a, facing);
+            _mm_store_ps(b, e);
+            add(points_ & _mm_movemask_ps(_mm_and_ps(_mm_cmpnle_ps(len2, zero),
+                                                     _mm_cmpneq_ps(facing, zero))),
+                light_.avPointColDif, light_.avPointColSpc);
+        }
+    }
+
+    sum = _mm_min_ps(most_, _mm_max_ps(zero, sum));
+    /* The fourth is the material's alpha, which is not lit. */
+    const __m128 rgb = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0));
+    sum = _mm_or_ps(_mm_and_ps(sum, rgb), alpha_);
+    if (_mm_movemask_ps(_mm_cmple_ps(
+            _mm_andnot_ps(_mm_set1_ps(-0.0f), sum),
+            _mm_set1_ps(std::numeric_limits<float>::max()))) == 15)
+    {
+        _mm_storeu_ps(out, _mm_max_ps(zero, _mm_min_ps(_mm_setr_ps(2.0f, 2.0f, 2.0f, 1.0f),
+                                                       _mm_mul_ps(sum, _mm_set1_ps(1.0f / 128.0f)))));
+        return;
+    }
+    _mm_store_ps(a, sum);
+    for (int c = 0; c < 3; c++)
+    {
+        out[c] = Ps2ColorFloat(a[c]);
+    }
+    out[3] = Ps2AlphaFloat(a[3]);
+}
+#else
+MeshLighter::MeshLighter(const GRA3DVU1LIGHTSNAPSHOT &light) : light_(light)
+{
+}
+
+void MeshLighter::Light(float *out, const float *vertex, const float *normal,
+                        const float *seed) const
+{
+    float colour[4];
+    float source[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (seed != nullptr)
+    {
+        std::copy(seed, seed + 3, source);
+    }
+    gra3dCalcVu1VertexColor(colour, &light_, vertex, normal,
+                            seed != nullptr ? source : nullptr);
+    for (int c = 0; c < 3; c++)
+    {
+        out[c] = Ps2ColorFloat(colour[c]);
+    }
+    out[3] = Ps2AlphaFloat(colour[3]);
+}
+#endif
+
+/*
  * Light `count` vertices into `colors`.
  *
  * gra3dCalcVertexColor() lights through GRA3DTS_WORLD, so the caller's
@@ -1108,14 +1370,12 @@ void BuildRuntimeVertexColors(RUNTIME_VERTEX_COLORS &colors,
                                ? fragment_lights->config[2] : 0);
 
     colors.resize((size_t)count * 4, 1.0f);
+    const MeshLighter lighter(vu);
 
     for (int i = 0; i < count; i++)
     {
         const float *position;
         const float *normal;
-        float        vVertex[4];
-        float        vNormal[4];
-        float        vColor[4];
 
         if (preloaded != nullptr)
         {
@@ -1133,23 +1393,9 @@ void BuildRuntimeVertexColors(RUNTIME_VERTEX_COLORS &colors,
             continue;                       /* leave this vertex white */
         }
 
-        vVertex[0] = position[0];
-        vVertex[1] = position[1];
-        vVertex[2] = position[2];
-        vVertex[3] = 1.0f;
-        vNormal[0] = normal[0];
-        vNormal[1] = normal[1];
-        vNormal[2] = normal[2];
-        vNormal[3] = 0.0f;
-
         /* The realtime packet carries no per-vertex colour of its own; the VU1
          * produced the whole thing, so the accumulation starts from black. */
-        gra3dCalcVu1VertexColor(vColor, &vu, vVertex, vNormal, nullptr);
-
-        colors[(size_t)i * 4 + 0] = Ps2ColorFloat(vColor[0]);
-        colors[(size_t)i * 4 + 1] = Ps2ColorFloat(vColor[1]);
-        colors[(size_t)i * 4 + 2] = Ps2ColorFloat(vColor[2]);
-        colors[(size_t)i * 4 + 3] = Ps2AlphaFloat(vColor[3]);
+        lighter.Light(&colors[(size_t)i * 4], position, normal, nullptr);
     }
 }
 
@@ -1201,17 +1447,17 @@ void BuildPresetVertexColors(RUNTIME_VERTEX_COLORS &colors,
      * material packet. */
     colors.resize((size_t)vertex_count * 4, 1.0f);
 
-    for (int i = 0; i < vertex_count; i++)
-    {
-        colors[(size_t)i * 4 + 0] = c != nullptr ? Ps2ColorFloat(c[i * 3 + 0]) : 1.0f;
-        colors[(size_t)i * 4 + 1] = c != nullptr ? Ps2ColorFloat(c[i * 3 + 1]) : 1.0f;
-        colors[(size_t)i * 4 + 2] = c != nullptr ? Ps2ColorFloat(c[i * 3 + 2]) : 1.0f;
-    }
-
     if (g_dbg_nolighting || local_world == nullptr ||
         vuvn_data == nullptr || vuvn_desc == nullptr)
     {
-        return;                                  /* baked colour only */
+        /* Baked colour only; the passes below write every vertex themselves. */
+        for (int i = 0; i < vertex_count; i++)
+        {
+            colors[(size_t)i * 4 + 0] = c != nullptr ? Ps2ColorFloat(c[i * 3 + 0]) : 1.0f;
+            colors[(size_t)i * 4 + 1] = c != nullptr ? Ps2ColorFloat(c[i * 3 + 1]) : 1.0f;
+            colors[(size_t)i * 4 + 2] = c != nullptr ? Ps2ColorFloat(c[i * 3 + 2]) : 1.0f;
+        }
+        return;
     }
 
     /* REIPAN_LIGHTING_FRAGMENT_ALL: the shader seeds from this colour and runs
@@ -1268,17 +1514,14 @@ void BuildPresetVertexColors(RUNTIME_VERTEX_COLORS &colors,
     gra3dSnapshotVu1Lighting(&vu);
     MaskCpuLightTerms(&vu, fragment_lights != nullptr
                                ? fragment_lights->config[2] : 0);
-
+    const MeshLighter lighter(vu);
+    const float black[3] = {0.0f, 0.0f, 0.0f};
 
     for (int i = 0; i < vertex_count; i++)
     {
         const VECTOR3 *position;
         const VECTOR3 *normal;
         int            abs_index = vertex_offset + i;
-        float          vVertex[4];
-        float          vNormal[4];
-        float          vSource[4];
-        float          vColor[4];
 
         if (mesh_type == iMT_2F)
         {
@@ -1294,26 +1537,8 @@ void BuildPresetVertexColors(RUNTIME_VERTEX_COLORS &colors,
             normal   = &vuvn_data->Type2()[abs_index].vNormal;
         }
 
-        vVertex[0] = (*position)[0];
-        vVertex[1] = (*position)[1];
-        vVertex[2] = (*position)[2];
-        vVertex[3] = 1.0f;
-        vNormal[0] = (*normal)[0];
-        vNormal[1] = (*normal)[1];
-        vNormal[2] = (*normal)[2];
-        vNormal[3] = 0.0f;
-
-        vSource[0] = c != nullptr ? c[i * 3 + 0] : 0.0f;
-        vSource[1] = c != nullptr ? c[i * 3 + 1] : 0.0f;
-        vSource[2] = c != nullptr ? c[i * 3 + 2] : 0.0f;
-        vSource[3] = 0.0f;
-
-        gra3dCalcVu1VertexColor(vColor, &vu, vVertex, vNormal, vSource);
-
-        colors[(size_t)i * 4 + 0] = Ps2ColorFloat(vColor[0]);
-        colors[(size_t)i * 4 + 1] = Ps2ColorFloat(vColor[1]);
-        colors[(size_t)i * 4 + 2] = Ps2ColorFloat(vColor[2]);
-        colors[(size_t)i * 4 + 3] = Ps2AlphaFloat(vColor[3]);
+        lighter.Light(&colors[(size_t)i * 4], *position, *normal,
+                      c != nullptr ? c + (size_t)i * 3 : black);
     }
 }
 
@@ -3700,41 +3925,4 @@ void ReiPan_Graph3dDrawGouraudTriangles(const float (*world)[4], const unsigned 
         color[i * 4 + 3] = HostColor(rgba[i * 4 + 3]);
     }
     ReiPan_RendererDrawClipTriangles(nullptr, clip, nullptr, color, count, 1);
-}
-
-void ReiPan_Graph3dBeginWorldAnchor(const float *world, float gain)
-{
-    float point[4];
-    float clip[4];
-
-    // Nothing to tie the draws to closes whatever span was open instead.
-    if (world == nullptr)
-    {
-        ReiPan_RendererEndAnchor();
-        return;
-    }
-    point[0] = world[0];
-    point[1] = world[1];
-    point[2] = world[2];
-    point[3] = 1.0f;
-    if (ProjectWorldToHostClip(clip, point))
-        ReiPan_RendererBeginAnchor(clip, gain);
-    else
-        ReiPan_RendererEndAnchor();
-}
-
-void ReiPan_Graph3dBeginScissorAnchor(const float *world)
-{
-    float point[4];
-    float clip[4];
-
-    ReiPan_RendererEndScissorAnchor();
-    if (world == nullptr)
-        return;
-    point[0] = world[0];
-    point[1] = world[1];
-    point[2] = world[2];
-    point[3] = 1.0f;
-    if (ProjectWorldToHostClip(clip, point))
-        ReiPan_RendererBeginScissorAnchor(clip);
 }

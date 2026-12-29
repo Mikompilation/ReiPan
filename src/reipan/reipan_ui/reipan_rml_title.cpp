@@ -1,6 +1,7 @@
 #include "reipan_rml_title.h"
 #include "reipan_rml_common.h"
 #include "reipan_rmlui.h"
+#include "../replay/reipan_replay.h"
 
 #include <RmlUi/Core.h>
 
@@ -460,18 +461,18 @@ void ReiPan_RmlTitleKeep(void)
 
 int ReiPan_RmlTitleConsumeCommand(void)
 {
-    const int command = g_title.command;
+    int command = g_title.command;
     g_title.command = REIPAN_RML_TITLE_NONE;
+    ReiPan_ReplayValue(REIPAN_REPLAY_UI, &command, sizeof(command));
     return command;
 }
 
 int ReiPan_RmlTitleGetCursor(void)
 {
-    if (g_title.cursor < 0 || g_title.cursor >= (int)g_title.entries.size())
-    {
-        return -1;
-    }
-    return g_title.entries[g_title.cursor];
+    int entry = g_title.cursor < 0 || g_title.cursor >= (int)g_title.entries.size()
+                    ? -1 : (int)g_title.entries[g_title.cursor];
+    ReiPan_ReplayValue(REIPAN_REPLAY_UI, &entry, sizeof(entry));
+    return entry;
 }
 
 void ReiPan_RmlTitleSetCursor(int csr)

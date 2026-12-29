@@ -3,6 +3,7 @@
 #include "reipan_input.h"
 
 #include "../rendering/reipan_renderer.h"
+#include "../replay/reipan_replay.h"
 #include "ingame/menu/menu_mouse.h"
 
 #include <SDL3/SDL_events.h>
@@ -665,7 +666,8 @@ int ReiPan_MenuMouseClaimed(void)
 
 int ReiPan_MenuMouseBegin(int flags, ReiPan_MenuMouse *out)
 {
-    const int free = ReiPan_InputMenuPointerFree() != 0;
+    /* It moves cursors without the pad, so a recording could not say where. */
+    const int free = ReiPan_InputMenuPointerFree() != 0 && ReiPan_ReplayActive() == 0;
     g_mm.available = free && g_mm.frame.inside != 0;
     if (free)
     {

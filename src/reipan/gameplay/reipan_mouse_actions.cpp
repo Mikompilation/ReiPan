@@ -12,6 +12,9 @@
 #include "ingame/story_menu.h"                  // IsLockTblOn
 #include "main/gphase.h"                        // GetGPhaseCtrl
 #include "reipan/io/reipan_game_mouse.h"
+#include "reipan/io/reipan_press_latch.h"
+#include "reipan/os/reipan_step.h"
+#include "reipan/replay/reipan_replay.h"
 #include "system/pad/pad_ctrl.h"                // pad_key
 
 namespace
@@ -31,6 +34,7 @@ u_short g_last_shot = 0;      // held last read by a one-shot
 int g_hold_engaged = 0;       // hold mode: raised by this press
 int g_hold_release_pending = 0;
 int g_shutter_engaged = 0;
+ReiPan_PressLatch g_shutter;  // a click shorter than a tick still fires
 int g_film_dir = -1;          // this frame's wheel film step
 
 void Queue(u_int mask)
@@ -94,6 +98,7 @@ void Reset()
     g_hold_engaged = 0;
     g_hold_release_pending = 0;
     g_shutter_engaged = 0;
+    g_shutter.Clear();
 }
 
 void CameraButton(const PLYR_WRK *plyr)
@@ -130,7 +135,8 @@ void CameraButton(const PLYR_WRK *plyr)
         g_hold_engaged = 1;
         g_hold_release_pending = 0;
     }
-    if (released && g_hold_engaged)
+    /* Let go and pressed again since the last read is still held. */
+    if (released && !ReiPan_GameMouseHeld(REIPAN_MOUSE_ACT_CAMERA) && g_hold_engaged)
     {
         g_hold_engaged = 0;
         g_hold_release_pending = 1;
@@ -151,11 +157,7 @@ void CameraButton(const PLYR_WRK *plyr)
     }
 }
 
-} // namespace
-
-extern "C" {
-
-u_short ReiPan_MouseActionPadBits(void)
+u_short HostPadBits()
 {
     g_film_dir = -1;
 
@@ -176,12 +178,13 @@ u_short ReiPan_MouseActionPadBits(void)
         if (ReiPan_GameMousePressed(REIPAN_MOUSE_ACT_SHUTTER))
         {
             g_shutter_engaged = 1;
+            g_shutter.Owe(1);
         }
         if (!ReiPan_GameMouseHeld(REIPAN_MOUSE_ACT_SHUTTER))
         {
             g_shutter_engaged = 0;
         }
-        if (g_shutter_engaged)
+        if (g_shutter.Tick(g_shutter_engaged) != 0)
         {
             held |= (u_short)(pad_key[PAD_KEY_06] & 0xffff);
         }
@@ -202,14 +205,29 @@ u_short ReiPan_MouseActionPadBits(void)
     else
     {
         g_shutter_engaged = 0;
+        g_shutter.Clear();
     }
 
     return (u_short)(held | NextShot());
 }
 
+} // namespace
+
+extern "C" {
+
+u_short ReiPan_MouseActionPadBits(void)
+{
+    int mouse[2];
+    mouse[0] = HostPadBits();
+    mouse[1] = g_film_dir;
+    ReiPan_ReplayValue(REIPAN_REPLAY_MOUSE_BUTTONS, mouse, sizeof(mouse));
+    g_film_dir = mouse[1];
+    return (u_short)mouse[0];
+}
+
 int ReiPan_MouseActionFilmTrg(int dir)
 {
-    return g_film_dir >= 0 && g_film_dir == dir;
+    return g_film_dir >= 0 && g_film_dir == dir && !ReiPan_StepIsPartial();
 }
 
 }

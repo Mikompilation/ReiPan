@@ -294,6 +294,7 @@ extern FOD_EFF_PARAM  eff_param;
 void FodInit(FOD_CTRL *fc, u_int *tcp, u_int *tlp, u_int *tep, float *offset);  // FF3 0x001c67c0
 // One tick of the scene's streams (the PAL frame step snapped to scene_no's
 // cut timing); 1 once the frames have run out (end_flg set), else 0.
+void FodMoveBetween(FOD_CTRL *fc, int scene_no, float share);   // PC: that much of FodNextFrame's step, short of a cut
 int  FodNextFrame(FOD_CTRL *fc, int scene_no);  // FF3 0x001c68b8
 void FodSetFrame(FOD_CTRL *fc, u_int frame);    // FF3 0x001c6a78
 // The lights whose names contain pfx (a model's name, "room") into the

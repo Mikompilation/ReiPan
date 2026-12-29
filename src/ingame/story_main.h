@@ -33,6 +33,7 @@ int  end_Story_NowLoading(void);
 
 int  init_Story_Normal(void);
 int  one_Story_Normal(void);
+void StoryNormalDraw(void);                     // PC: not in FF3
 int  end_Story_Normal(void);
 void StoryMainNop(void);               // FF3 0x00120fd8: empty, unreferenced
 

@@ -1146,3 +1146,6 @@ Add an entry whenever something burns time and could again. Keep each one: sympt
   pad and keys but the RmlUi screens do not, so WM_KEYDOWN / WM_xBUTTONDOWN posted to the window drive them;
   without it they drive the game too. PrintWindow(hwnd, dc, 3) takes the picture with the screens in it, which
   REIPAN_SHOT_DIR's shots (taken before the debug UI) do not promise.
+- **A place turns NaN in some runs and not in others** (2026-12-27): `GetTrgtRot(.., 2)` sets only y, and the caller
+  turned a matrix by all three angles. FF3 does so too, with whatever is on its stack; the PS2 has no NaN, a PC
+  does. Start such a vector at zero (`npc_act.c`, `cat_ctrl.c`). Found by playing one recording several times.

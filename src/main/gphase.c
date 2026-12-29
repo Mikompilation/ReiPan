@@ -77,6 +77,10 @@
 #include "outgame/option_button.h"  // phase 23
 #include "outgame/pad_check.h"      // phase 1
 #include "outgame/title_menu.h"     // phases 5, 15, 16, 17, 51
+#include "ingame/ingame.h"          // PC: IngameMainBetween
+#include "reipan/gameplay/reipan_over_shoulder.h"   // PC
+#include "reipan/replay/reipan_replay.h"            // PC: ReiPan_MotionLog
+#include "system/playpss/playpss.h"  // PC: playPssIsOpen
 #include "outgame/title_room.h"     // phase 5 (PORT: the room backdrop wraps the title's callbacks)
 
 // ──────────────────────────────────────────────────────────────────────
@@ -865,4 +869,47 @@ GPHASE_TREE *GetGPhaseTree(void)
     static GPHASE_TREE gphase_tree;         // sbss gp+0x6a0
 
     return &gphase_tree;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. Whether pictures may be shown between this phase's ticks
+// (reipan_step.h), and drawing one of them. A phase has to call
+// IngameBetweenMark() between its logic and its drawing, with what moves and what
+// draws, and be listed here. Never with a change under way: that falls on a whole tick,
+// and so does the first tick of what comes after it. Nor while a movie plays, on
+// the sky or a projector: drawing it decodes the next picture, and the decoder's
+// state is not in the game's memory.
+
+int GPhaseRunsFine(void)
+{
+    const GPHASE_CTRL *ctrl;
+
+    ctrl = GetGPhaseCtrl();
+    if (ctrl->leaf == nullptr || ctrl->leaf->state != GPHASE_STATE_RUN || ctrl->leaf->id != ctrl->now)
+    {
+        return 0;
+    }
+    if (IngameBetweenHas() == 0 || playPssIsOpen() != 0)
+    {
+        return 0;
+    }
+    switch (ctrl->now)
+    {
+    case 32:                            // Story_Normal
+    case 33:                            // Story_Photo
+    case 34:                            // Story_Door_Open
+    case 45:                            // Story_Peeping
+    case 89:                            // Story_Scene_Main
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+void GPhaseDrawBetween(void)
+{
+    ReiPan_OverShoulderKeep();          // its state is not in the game's memory
+    IngameBetweenRun();
+    ReiPan_MotionLog();
+    ReiPan_OverShoulderPutBack();
 }

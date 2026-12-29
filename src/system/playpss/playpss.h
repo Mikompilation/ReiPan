@@ -70,6 +70,7 @@ int  playPssIsPause(void);                              // FF3 0x002725f0
 void playPssPause(void);                                // FF3 0x00272608
 void playPssRestart(void);                              // FF3 0x00272660
 void playPssEnd(void);                                  // FF3 0x002726a8
+int  playPssIsOpen(void);                               // PC: not in FF3
 
 // The PAL path (a vblank-paced decode thread) and its "a frame landed" flag.
 void playPssSetNtsc2Pal(int on, int vram_adrs);         // FF3 0x00272140

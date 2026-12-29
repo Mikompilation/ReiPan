@@ -88,16 +88,4 @@ void ReiPan_Graph3dDrawEffectQuad(const float (*world)[4], int count, const floa
 void ReiPan_Graph3dDrawGouraudTriangles(const float (*world)[4], const unsigned char *rgba,
                                         int count);
 
-// ReiPan_RendererBeginAnchor for a world point (w ignored), projected the way
-// the effect quads above project theirs: the screen sprites that follow, up to
-// ReiPan_RendererEndAnchor, move with it under frame smoothing's in-between
-// cameras. For an effect that lays a sprite out in 2D around a projected
-// position (SubHalo's halo) rather than drawing it in 3D. gain as there.
-void ReiPan_Graph3dBeginWorldAnchor(const float *world, float gain = 1.0f);
-// The same for the scissor box (ReiPan_RendererBeginScissorAnchor): the draws
-// queued until ReiPan_RendererEndScissorAnchor keep their GS SCISSOR box on
-// this world point under in-between cameras. Called while the room's camera is
-// live (gra3dMirror.c's box around the mirror, at its centre).
-void ReiPan_Graph3dBeginScissorAnchor(const float *world);
-
 #endif /* REIPAN_GRAPH3D_H */

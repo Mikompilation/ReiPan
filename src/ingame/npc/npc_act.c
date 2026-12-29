@@ -825,7 +825,7 @@ void PlyrCameraPlyrPush(float r, int area, float *pos, float *pos_old)
 {
     PLYR_CAMERA_WRK *cam;
     sceVu0FVECTOR    npos;
-    sceVu0FVECTOR    rot;
+    sceVu0FVECTOR    rot = {};      // PC: FF3 leaves x and z as they were on the stack; here they can be NaN
     sceVu0FVECTOR    rot2;
     sceVu0FVECTOR    v;
     sceVu0FMATRIX    m;

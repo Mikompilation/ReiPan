@@ -12,6 +12,7 @@
  *  stands for each set.
  * ======================================================================== */
 #include "graphics/mmanage.h"
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 #include <float.h>                      // FLT_MAX
 #include <math.h>                       // sqrtf, isfinite
@@ -269,6 +270,17 @@ void ModelCcs::Update()
     SGDCOORDINATE *c;
     static const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // PC: no coordinates
 
+    // PC: between two ticks the points go the share of their way (the bones and
+    // the links' other ends have too). Weight and links pull in full: they cancel
+    // out, so what hangs still stays so. A chain about to start over stays as is.
+    const int   moving = ReiPan_StepMoving();
+    const float part   = ReiPan_StepMove();
+
+    if (moving && reset != 0)
+    {
+        SetCoordinate();
+        return;
+    }
     if (reset != 0)
     {
         Reset();
@@ -282,6 +294,12 @@ void ModelCcs::Update()
     for (i = 0; i < point_num; i++)
     {
         p = &point[i];
+        if (moving)                     // PC
+        {
+            p->move[0] *= part;
+            p->move[1] *= part;
+            p->move[2] *= part;
+        }
         p->move[0] += p->force[0];
         p->move[1] += p->force[1];
         p->move[2] += p->force[2];
@@ -509,7 +527,9 @@ void ModelCcs::CalcWind()
         return;
     }
 
-    if (wind_kind == 1)
+    if (ReiPan_StepMoving())            // PC: the wind the last tick had, no new dice
+        wind_cnt = wind_cnt - 1;
+    else if (wind_kind == 1)
         SetWind(1);
 
     wind_cnt = wind_cnt + 1;

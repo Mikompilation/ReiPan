@@ -14,6 +14,7 @@
 #include "main/gphase.h"                        // GetGPhaseCtrl, GPHASE_NODE
 #include "reipan/debug/reipan_warp.h"           // ReiPan_WarpIdle, ReiPan_WarpInGame
 #include "reipan/io/reipan_log.h"               // ReiPan_LogPrintf
+#include "reipan/replay/reipan_replay.h"        // ReiPan_ReplayEnv
 
 #include <cstdlib>
 #include <cstring>
@@ -32,7 +33,7 @@ bool g_env_done;
 
 bool EnvOn(const char *name)
 {
-    const char *env = std::getenv(name);
+    const char *env = ReiPan_ReplayEnv(name);
     return env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
 }
 

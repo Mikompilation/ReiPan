@@ -114,6 +114,7 @@
 #include "reipan/reipan_config.h"               // reipan_config.title
 #include "reipan/os/reipan_time.h"              // ReiPan_GetPerformanceCounter / Frequency
 #include "reipan/rendering/reipan_renderer.h"   // ReiPan_RendererGetViewBounds
+#include "reipan/replay/reipan_replay.h"        // ReiPan_ReplayValue
 #include "system/eeiop/cd_file_dat.h"           // ROS00_PK4, BGM_*, KAN_*
 #include "system/eeiop/cddat.h"                 // GetFileSize
 #include "system/eeiop/file_cache.h"            // file_cache
@@ -1339,6 +1340,7 @@ static unsigned int TitleRoomRandom(void)
     if (x == 0)
     {
         x = ReiPan_GetPerformanceCounter() | 1;
+        ReiPan_ReplayValue(REIPAN_REPLAY_TITLE_ROOM, &x, sizeof(x));
     }
     x ^= x >> 12;
     x ^= x << 25;
@@ -1823,6 +1825,7 @@ void pre_TitleRoom_Mode(void)
         {
             dt = TITLE_ROOM_MAX_STEP;
         }
+        ReiPan_ReplayValue(REIPAN_REPLAY_TITLE_ROOM, &dt, sizeof(dt));
         title_room.last_tick = now;
 
         TitleRoomFollow();

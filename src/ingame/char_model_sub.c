@@ -25,6 +25,7 @@
 #include "ingame/photo/n_plyr_camera.h" // PLYR_CAMERA_WRK, PlyrCameraDraw
 #include "ingame/plyr/player.h"         // PLYR_WRK, PlyrGetCurWrk
 #include "ingame/plyr/plyr_sub.h"       // PlyrMdlDraw
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // The player's shape motions.
@@ -108,6 +109,9 @@ void CharPlayerShapeMepati::Update()
 {
     short no;
 
+    if (ReiPan_StepMoving())            // PC: decided by ticks only
+        return;
+
     cnt++;
     if (cnt < 0)
         cnt = 0;
@@ -116,7 +120,7 @@ void CharPlayerShapeMepati::Update()
     if (cnt < 90)
         return;
 
-    if (rand() % 100 + 1 >= 2)
+    if (ReiPan_Rand() % 100 + 1 >= 2)      // PC: rand()
         return;
     if ((u_int)(ingame_wrk.plyr_wrk->mode - 1) < 4)     // PLYR_MODE_DMG1..4
         return;
@@ -825,7 +829,7 @@ void CharWatchControl::TurnJoint(SGDCOORDINATE *coord, sceVu0FMATRIX parent_lw, 
 // 4 and 0x10, x axis rows): when their turns disagree in sign both take the
 // mean. Each angle closes 1/prm of its gap per frame; while off the targets
 // stay zero, so the joints ease back. A missing joint ends the chain there.
-// FF3 0x00148f30
+// FF3 0x00148f30. PC: StepOver, for the pictures between two ticks.
 
 void CharWatchControl::Update(CHAR_WATCH_PRM *prm)
 {
@@ -856,7 +860,7 @@ void CharWatchControl::Update(CHAR_WATCH_PRM *prm)
         CalcAngle(ang, &coord[body], prm, 1);
         ang[1] = CharClampf(ang[1], -prm->prm[10], prm->prm[10]);  // FF3: inlined here
     }
-    body_yaw += (ang[1] - body_yaw) / prm->prm[2];
+    body_yaw += (ang[1] - body_yaw) / ReiPan_StepOver(prm->prm[2]);
     sceVu0RotMatrixX(rot, unit, NormalizeAngle(body_yaw));
     c = &coord[body];
     sceVu0MulMatrix(c->matCoord, c->matCoord, rot);
@@ -878,8 +882,8 @@ void CharWatchControl::Update(CHAR_WATCH_PRM *prm)
         ang[1] = CharClampf(ang[1], -prm->prm[7], prm->prm[7]);
         ang[2] = CharClampf(ang[2], -prm->prm[8], prm->prm[9]);
     }
-    head_yaw += (-ang[1] - head_yaw) / prm->prm[1];
-    head_pitch += (ang[2] - head_pitch) / prm->prm[1];
+    head_yaw += (-ang[1] - head_yaw) / ReiPan_StepOver(prm->prm[1]);
+    head_pitch += (ang[2] - head_pitch) / ReiPan_StepOver(prm->prm[1]);
     TurnJoint(&coord[head], SgdPtr<SGDCOORDINATE>(coord[head].pParent)->matLocalWorld,
               head_yaw * 0.5f, head_pitch * 0.5f);              // rdata 0x36d9e4
     TurnJoint(c, SgdPtr<SGDCOORDINATE>(c->pParent)->matLocalWorld,
@@ -915,10 +919,10 @@ void CharWatchControl::Update(CHAR_WATCH_PRM *prm)
     for (i = 0; i < 2; i++)
     {
         c = &coord[eye_no[i]];
-        eye_yaw[i] += (eye[i][1] - eye_yaw[i]) / prm->prm[0];
+        eye_yaw[i] += (eye[i][1] - eye_yaw[i]) / ReiPan_StepOver(prm->prm[0]);
         sceVu0RotMatrixY(rot, unit, NormalizeAngle(eye_yaw[i]));
         sceVu0MulMatrix(c->matCoord, c->matCoord, rot);
-        eye_pitch[i] += (eye[i][2] - eye_pitch[i]) / prm->prm[0];
+        eye_pitch[i] += (eye[i][2] - eye_pitch[i]) / ReiPan_StepOver(prm->prm[0]);
         sceVu0RotMatrixZ(rot, unit, NormalizeAngle(-eye_pitch[i]));
         sceVu0MulMatrix(c->matCoord, c->matCoord, rot);
     }

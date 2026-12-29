@@ -37,6 +37,7 @@
 #include "ingame/story_menu.h"          // IsLockTblOn
 #include "system/eeiop/cd_file_dat.h"   // FLY000_PK4
 #include "system/os/system.h"           // GetFrameTimeScale, GetPALMode
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 #define FLY_PI          3.1415927f      // sdata 0x3706c8 .. 0x370720
 
@@ -1106,6 +1107,116 @@ void FlyRule(void)
             if ((fly_wrk[i].sta & FLY_STA_MOVE) != 0)
                 fly_wrk[i].sta &= ~FLY_STA_STOP;
         }
+    }
+}
+
+// PC: not in FF3. FlyMove between two ticks (ReiPan_StepMoving), from what the
+// last one left: a part of the next step, on the heading that one will start
+// from. now_cnt is already the next step's key; the wobble has been advanced
+// past the last one shown.
+
+static void FlyMoveBetween(FLY_MDL_WRK *fly)
+{
+    const FLY_DAT *dat = fly->dat;
+    const float    part = ReiPan_StepMove();
+    sceVu0FVECTOR  mvv = { 0.0f, 0.0f, 0.0f, 1.0f };
+    sceVu0FVECTOR  head;
+    sceVu0FMATRIX  m;
+    float          turn = 0.0f;
+    float          r[2];
+    float          d;
+    int            i;
+
+    if ((fly->sta & (FLY_STA_HOLD | FLY_STA_LANDED)) != 0)
+        return;
+
+    if (dat->mv_curve >= 0)
+    {
+        const FLY_CURVE *c = &fly_mv_curve[dat->mv_curve];
+        float            v[2];
+
+        if (c->kind == 0)
+        {
+            FLY_KEYF k = { FlyDistXZ(fly->npos, fly->tpos), { 0.0f, 0.0f } };
+
+            FlyCurveGetF(&k, (const FLY_KEYF *)c->pt, c->num);
+            v[0] = k.v[0];
+            v[1] = k.v[1];
+        }
+        else
+        {
+            FLY_KEYI k = { fly->now_cnt, { 0.0f, 0.0f } };
+
+            FlyCurveGetI(&k, (const FLY_KEYI *)c->pt, c->num);
+            v[0] = k.v[0];
+            v[1] = k.v[1];
+        }
+        // one that stands still (STOP) is drawn a whole step and turn on from
+        // the same place and heading, always
+        const float go = (fly->sta & FLY_STA_STOP) != 0 ? 1.0f : part;
+
+        mvv[2] = v[0] * PlyrGaugeDmgRate(GetAlbumSaveDisp()) * go;
+        if (fly->trace_time != 0)
+            turn = v[1] * FLY_PI / 180.0f * go;
+    }
+
+    GetTrgtRot(fly->npos, (fly->fixed == 0) ? fly->target->listen_pos : fly->fpos, fly->trot, 3);
+    GetTrgtRot(fly->opos, fly->npos, head, 3);
+    for (i = 0; i < 2; i++)
+    {
+        r[i] = fly->trot[i];
+        if ((i == 0 || (dat->attr & FLY_ATTR_YAW_FREE) == 0) && turn < fabsf(head[i] - r[i]))
+        {
+            d = head[i] - r[i];
+            RotLimitChk(&d);
+            r[i] = (0.0f < d) ? head[i] - turn : head[i] + turn;
+        }
+        RotLimitChk(&r[i]);
+    }
+    // the model comes round to the way it has just gone
+    for (i = 0; i < 2; i++)
+    {
+        d = head[i] - fly->nrot[i];
+        RotLimitChk(&d);
+        fly->nrot[i] += d * part;
+    }
+
+    sceVu0UnitMatrix(m);
+    sceVu0RotMatrixX(m, m, r[0]);
+    sceVu0RotMatrixY(m, m, r[1]);
+    sceVu0TransMatrix(m, m, fly->npos);
+    if (dat->wob_curve >= 0 && fly->wob_cnt > 0)
+    {
+        const FLY_CURVE *c  = &fly_wob_curve[dat->wob_curve];
+        FLY_KEYI         k  = { fly->wob_cnt - 1, { 0.0f, 0.0f } };
+        FLY_KEYI         k1 = { fly->wob_cnt, { 0.0f, 0.0f } };
+
+        // the curve runs straight from one frame to the next
+        FlyCurveGetI(&k, (const FLY_KEYI *)c->pt, c->num);
+        FlyCurveGetI(&k1, (const FLY_KEYI *)c->pt, c->num);
+        if (c->kind == 0)
+        {
+            int ang = fly->wob_ang - (int)((float)(int)(k.v[1] * 100.0f) * (1.0f - part));
+
+            FlyWobbleEight(k.v[0] + (k1.v[0] - k.v[0]) * part, 0, &ang, mvv);
+        }
+    }
+    sceVu0ApplyMatrix(fly->dpos, m, mvv);
+}
+
+const float *FlyWrkPlace(int i)
+{
+    return (fly_wrk[i].sta & FLY_STA_MOVE) != 0 ? fly_wrk[i].dpos : nullptr;
+}
+
+void FlyRuleBetween(void)
+{
+    if (ingame_wrk.plyr_wrk->_234 != 0 || IsLockTblOn(0xb) != 0 || IsLockTblOn(8) != 0 || IsLockTblOn(9) != 0)
+        return;
+    for (int i = 0; i < FLY_WRK_NUM; i++)
+    {
+        if ((fly_wrk[i].sta & FLY_STA_MOVE) != 0)
+            FlyMoveBetween(&fly_wrk[i]);
     }
 }
 

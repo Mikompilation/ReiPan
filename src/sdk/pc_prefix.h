@@ -25,6 +25,16 @@
 #include <cstdio>
 #endif
 
+/* The game's `new`, in its own files only (CMakeLists.txt): from the heap that
+ * a picture between two ticks can take back (reipan/os/reipan_rewind.h).  By
+ * the assembler's name, because C++ has one `new` for the whole program and the
+ * port's own files must keep theirs.  `delete` tells the two apart. */
+#if defined(__cplusplus) && defined(REIPAN_GAME_UNIT) && defined(__GNUC__)
+#include <new>
+void *operator new(std::size_t size) __asm__("ReiPan_RewindNew");
+void *operator new[](std::size_t size) __asm__("ReiPan_RewindNew");
+#endif
+
 #include "scetypes.h"          /* EE base types (u_long=64-bit) + NULL       */
 #include "vu0_intrin.h"        /* VU0 macro-mode intrinsics + quadword types  */
 #include "pcport_stubs.h"      /* EE scratchpad aliases + trap/uint stubs      */

@@ -44,6 +44,10 @@
 #include "system/eeiop/ee_iop_q.h"      // ReqQueryLoadCancel
 
 #include "reipan/io/reipan_fileload.h"  // PC: ReiPan_FileLoadServe
+#include "reipan/os/reipan_rewind.h"    // PC: ReiPan_RewindLock
+#include "reipan/os/reipan_step.h"      // PC: ReiPan_StepIsPartial
+#include "reipan/os/reipan_time.h"      // PC: ReiPan_Sleep
+#include "reipan/replay/reipan_replay.h" // PC: the loader's gate
 
 // ──────────────────────────────────────────────────────────────────────
 // The per-request work block and the loader-wide state.
@@ -168,9 +172,59 @@ void FileLoadReqEEWait(int file_no, void *adrs)
 {
     static int this_thread_id;      // sbss gp+0x524
 
+    if (ReiPan_StepIsPartial())         // PC: see FileLoadQueueHold()
+    {
+        return;
+    }
+
     this_thread_id = GetThreadId();
     FileLoadReqEE(file_no, adrs, 10, _intr_wait_load_func, &this_thread_id);
+    ReiPan_ReplayGateOpen();            // PC: see FileLoadReplayBarrier()
     SleepThread();
+    FileLoadReplayBarrier();
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. How long a file takes is the one thing about this module two
+// runs do not agree on, and its callbacks run game code in the middle of
+// whatever tick they land in. While a recording or a playback runs, the loader
+// is held at a gate during the tick; here, between ticks, it is let through
+// until nothing is queued and the last callback has returned.
+// FileLoadReqEEWait, which sleeps until the loader is done, opens it itself.
+
+void FileLoadReplayBarrier(void)
+{
+    if (ReiPan_ReplayActive() == 0)
+    {
+        return;
+    }
+
+    // The gate shuts only when the loader is through with its file, and with it
+    // shut nothing changes the count: a callback's own request reopens it.
+    // MioPan counts what was served to the same end.
+    for (int waited = 0; ReiPan_ReplayGateClose() == 0 || file_load_sys.yet_files != 0; waited++)
+    {
+        ReiPan_ReplayGateOpen();
+        ReiPan_Sleep(1);
+        if (waited == 30000)
+        {
+            printf("FileLoadReplayBarrier: still waiting for %d files\n", file_load_sys.yet_files);
+        }
+    }
+}
+
+// Drop slot i of a queue whose loader is at the gate. The tail is then not in
+// flight, as every cancel here takes it to be, and nobody would wake a caller
+// that sleeps for it. The file's request stays in load_req_sema_id, which the
+// loader may already have taken; it passes over one with no file.
+
+static void FileLoadReplayDrop(int i)
+{
+    for (; i < file_load_sys.yet_files - 1; i++)
+    {
+        SwapFileLoadWrk(i, i + 1);
+    }
+    file_load_sys.yet_files--;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -181,6 +235,13 @@ void FileLoadReqEEWait(int file_no, void *adrs)
 
 static void FileLoadCancelWaitSub(int i)
 {
+    if (ReiPan_ReplayActive())          // PC
+    {
+        FileLoadReplayDrop(i);
+        ResumeThread(load_th_idx);
+        return;
+    }
+
     if (i == file_load_sys.yet_files - 1)
     {
         file_load_sys.cancel_type = LOAD_CANCEL_WAIT;
@@ -213,6 +274,9 @@ FILE_LOAD_ENUM FileLoadCancelWait2(int file_no, void *adrs)
     FILE_LOAD_WRK *wrk;
     int            i;
 
+    if (ReiPan_StepIsPartial())         // PC
+        return FILE_LOAD_ID_NOT_EXIST;
+
     SuspendThread(load_th_idx);
     wrk = file_load_wrk;
     for (i = 0; i < file_load_sys.yet_files; i++, wrk++)
@@ -235,6 +299,9 @@ FILE_LOAD_ENUM FileLoadCancelWait(int id)
 {
     FILE_LOAD_WRK *wrk;
     int            i;
+
+    if (ReiPan_StepIsPartial())         // PC
+        return FILE_LOAD_ID_NOT_EXIST;
 
     SuspendThread(load_th_idx);
     wrk = file_load_wrk;
@@ -259,6 +326,17 @@ FILE_LOAD_ENUM FileLoadCancelWait(int id)
 
 static void FileLoadCancelSub(int i, FILE_LOAD_CALLBACK func, void *arg)
 {
+    if (ReiPan_ReplayActive())          // PC
+    {
+        if (func != nullptr)
+        {
+            func(file_load_wrk[i].buffer, arg);
+        }
+        FileLoadReplayDrop(i);
+        ResumeThread(load_th_idx);
+        return;
+    }
+
     if (i == file_load_sys.yet_files - 1)
     {
         file_load_sys.cancel_type = LOAD_CANCEL_NORMAL;
@@ -296,6 +374,9 @@ FILE_LOAD_ENUM FileLoadCancel2(int file_no, void *adrs, FILE_LOAD_CALLBACK func,
     FILE_LOAD_WRK *wrk;
     int            i;
 
+    if (ReiPan_StepIsPartial())         // PC
+        return FILE_LOAD_ID_NOT_EXIST;
+
     SuspendThread(load_th_idx);
     wrk = file_load_wrk;
     for (i = 0; i < file_load_sys.yet_files; i++, wrk++)
@@ -318,6 +399,9 @@ FILE_LOAD_ENUM FileLoadCancelSPU2(int file_no, void *adrs, FILE_LOAD_CALLBACK fu
 {
     FILE_LOAD_WRK *wrk;
     int            i;
+
+    if (ReiPan_StepIsPartial())         // PC
+        return FILE_LOAD_ID_NOT_EXIST;
 
     SuspendThread(load_th_idx);
     wrk = file_load_wrk;
@@ -342,6 +426,9 @@ FILE_LOAD_ENUM FileLoadCancel(int id, FILE_LOAD_CALLBACK func, void *arg)
     FILE_LOAD_WRK *wrk;
     int            i;
 
+    if (ReiPan_StepIsPartial())         // PC
+        return FILE_LOAD_ID_NOT_EXIST;
+
     SuspendThread(load_th_idx);
     wrk = file_load_wrk;
     for (i = 0; i < file_load_sys.yet_files; i++, wrk++)
@@ -364,12 +451,18 @@ FILE_LOAD_ENUM FileLoadCancel(int id, FILE_LOAD_CALLBACK func, void *arg)
 
 FILE_LOAD_ENUM FileLoadCancelAll(void)
 {
-    if (file_load_sys.yet_files == 0)
+    if (file_load_sys.yet_files == 0 || ReiPan_StepIsPartial())    // PC: the latter
     {
         return FILE_LOAD_ALREADY_ALL_LOAD;
     }
 
     SuspendThread(load_th_idx);
+    if (ReiPan_ReplayActive())          // PC: see FileLoadReplayDrop()
+    {
+        file_load_sys.yet_files = 0;
+        ResumeThread(load_th_idx);
+        return FILE_LOAD_OK;
+    }
     file_load_sys.cancel_type = LOAD_CANCEL_WAIT;
     SwapFileLoadWrk(0, file_load_sys.yet_files - 1);
     for (; file_load_sys.yet_files > 1; file_load_sys.yet_files--)
@@ -404,6 +497,25 @@ static int cmpFileWrkSector(const void *a, const void *b)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. In a picture between two ticks (reipan_step.h) the queue is
+// what it was when the tick drew, and goes back afterwards: a request or a
+// cancel must not reach the loader, which would not. The loader cannot touch the
+// queue meanwhile (reipan_rewind.h), so looking at it takes no lock; it may be
+// holding its own for as long as a file takes.
+
+static void FileLoadQueueHold(void)
+{
+    if (!ReiPan_StepIsPartial())
+        SuspendThread(load_th_idx);
+}
+
+static void FileLoadQueueRelease(void)
+{
+    if (!ReiPan_StepIsPartial())
+        ResumeThread(load_th_idx);
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // 1 when no non-SPU load of file_no to adrs is queued.
 // FF3 0x00269590
 
@@ -414,7 +526,7 @@ int FileLoadIsEnd2(int file_no, void *adrs)
     int            ret;
 
     ret = 1;
-    SuspendThread(load_th_idx);
+    FileLoadQueueHold();
     wrk = file_load_wrk;
     for (i = 0; i < file_load_sys.yet_files; i++, wrk++)
     {
@@ -423,7 +535,7 @@ int FileLoadIsEnd2(int file_no, void *adrs)
             ret = 0;
         }
     }
-    ResumeThread(load_th_idx);
+    FileLoadQueueRelease();
     return ret;
 }
 
@@ -438,7 +550,7 @@ int FileLoadIsEnd(int id)
     int            ret;
 
     ret = 1;
-    SuspendThread(load_th_idx);
+    FileLoadQueueHold();
     wrk = file_load_wrk;
     for (i = 0; i < file_load_sys.yet_files; i++, wrk++)
     {
@@ -447,7 +559,7 @@ int FileLoadIsEnd(int id)
             ret = 0;
         }
     }
-    ResumeThread(load_th_idx);
+    FileLoadQueueRelease();
     return ret;
 }
 
@@ -459,9 +571,9 @@ int AllFileLoadIsEnd(void)
 {
     int yet;
 
-    SuspendThread(load_th_idx);
+    FileLoadQueueHold();
     yet = file_load_sys.yet_files;
-    ResumeThread(load_th_idx);
+    FileLoadQueueRelease();
     return yet < 1;
 }
 
@@ -619,7 +731,10 @@ static void rpcFileLoadReqSub(FILE_LOAD_WRK *wrk)
         req.file_no       = wrk->file_no;
 
         iop_fileload_ret[0].cancel_flg = 0;
-        iop_fileload_ret[0].read_size  = ReiPan_FileLoadServe(&req);
+        ReiPan_RewindUnlock();          // PC: a file takes its time
+        const int read_size = ReiPan_FileLoadServe(&req);
+        ReiPan_RewindLock();
+        iop_fileload_ret[0].read_size = read_size;
         printf("[load] %04x %s -> %p (%u bytes%s)\n", wrk->file_no, path, (void *)wrk->buffer,
                req.raw_size, is_cmp ? ", compressed" : "");
         FlushCache(0);
@@ -640,6 +755,11 @@ static int FileLoadReq(int file_no, char *adrs, int priority, FILE_LOAD_CALLBACK
     FILE_LOAD_WRK *now_load_wrk;
     FILE_LOAD_WRK *wrk;
     int            ret;
+
+    if (ReiPan_StepIsPartial())         // PC: see FileLoadQueueHold()
+    {
+        return 0;
+    }
 
     SuspendThread(load_th_idx);
 
@@ -670,7 +790,8 @@ static int FileLoadReq(int file_no, char *adrs, int priority, FILE_LOAD_CALLBACK
     SignalSema(load_req_sema_id);
 
     ret = wrk->id;
-    if (now_load_wrk != nullptr && file_load_sys.cancel_type == LOAD_CANCEL_NONE &&
+    // PC: nothing is in flight for a replay to stop (FileLoadReplayDrop).
+    if (now_load_wrk != nullptr && ReiPan_ReplayActive() == 0 && file_load_sys.cancel_type == LOAD_CANCEL_NONE &&
         (u_int)now_load_wrk->type < FILE_LOAD_TYPE_DECODE_EE && wrk->priority < now_load_wrk->priority)
     {
         ReqQueryLoadCancel();
@@ -712,11 +833,25 @@ static void thFileLoad(void *dummy)
     for (;;)
     {
         WaitSema(load_req_sema_id);
+        ReiPan_ReplayLoaderEnter();     // PC: see FileLoadReplayBarrier()
 
         // PC: SuspendThread() froze this thread on the PS2; here it is a mutex
         // the loader has to hold too while it reads queue entries, or a
         // FileLoadReq() swap moves the entry being described (MioPan).
+        // ReiPan_RewindLock() is for the pictures between ticks, which show the
+        // queue as it was: everything here that reads or writes it, and the
+        // callbacks, waits for those. Always taken before the mutex.
+        ReiPan_RewindLock();
         ReiPan_LoaderCriticalEnter();
+
+        // PC: a replay's cancels leave the dropped file's request behind.
+        if (ReiPan_ReplayActive() && file_load_sys.yet_files == 0)
+        {
+            ReiPan_LoaderCriticalLeave();
+            ReiPan_RewindUnlock();
+            ReiPan_ReplayLoaderLeave();
+            continue;
+        }
 
         qsort(file_load_wrk, file_load_sys.yet_files, sizeof(FILE_LOAD_WRK), cmpFileWrkPri);
         part_sort_start = 0;
@@ -736,6 +871,7 @@ static void thFileLoad(void *dummy)
         rpcFileLoadReqSub(file_load_wrk + file_load_sys.yet_files - 1);
         const int decode = file_load_wrk[file_load_sys.yet_files - 1].type == FILE_LOAD_TYPE_DECODE_EE;
         ReiPan_LoaderCriticalLeave();
+        ReiPan_RewindUnlock();
         if (decode)
         {
             cmp_eeiopWaitSema();
@@ -747,6 +883,7 @@ static void thFileLoad(void *dummy)
         // PC: claim the mutex again before finding the in-flight entry; on the
         // PS2 nothing could run FileLoadReq() in between. Callbacks are taken
         // under it and run after it is released (they run game code).
+        ReiPan_RewindLock();
         ReiPan_LoaderCriticalEnter();
         wrk = file_load_wrk + file_load_sys.yet_files - 1;
 
@@ -810,6 +947,8 @@ static void thFileLoad(void *dummy)
         {
             done_func(done_buffer, done_arg);
         }
+        ReiPan_RewindUnlock();          // PC
+        ReiPan_ReplayLoaderLeave();     // PC
     }
 }
 

@@ -49,6 +49,7 @@
 #include "system/os/eecdvd.h"           // LoadReq
 #include "system/os/sys_heap.h"         // GetSystemHeapWrkP
 #include "system/pad/pad_ctrl.h"        // pad_key, CheckPadTrgPlaySe
+#include "reipan/replay/reipan_replay.h"    // PC: ReiPan_MotionLog
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -225,6 +226,14 @@ int ScenePlayStart(int scene_no)
 // its stream. 1 while a scene plays (its slot still ready), else 0.
 // FF3 0x00253888
 
+static int scene_between_subtitle;      // PC
+
+// PC: not in FF3. What a picture between two ticks draws (SceneDraw moves it).
+static void SceneBetweenDraw(void)
+{
+    SceneDraw(scn_play_ctrl, scene_between_subtitle);
+}
+
 int ScenePlayMain(int subtitle, int skip)
 {
     SCENE_CTRL *sc = scn_play_ctrl;
@@ -244,7 +253,13 @@ int ScenePlayMain(int subtitle, int skip)
     }
 
     model_collision_set.ClearHit();
+    if (sc->fod_flg == 1)               // PC: pictures after this tick start here
+    {
+        scene_between_subtitle = subtitle;
+        IngameBetweenMark(nullptr, SceneBetweenDraw);
+    }
     SceneDraw(sc, subtitle);
+    ReiPan_MotionLog();                 // PC
     if (sc->fod_flg == 1)
     {
         FodNextFrame(fod, sc->scene_no);

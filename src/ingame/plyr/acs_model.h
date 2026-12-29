@@ -27,6 +27,8 @@ public:
     AcsModel();                         // FF3 0x00121048 (base-object twin 0x00121000)
 
     void GetWorldMatrix(sceVu0FMATRIX out) override;   // FF3 0x001210b8: vtable +0x1c
+    void SetWorldMatrix(sceVu0FMATRIX m) override;      // PC: vtable +0x18, GameModel's but between two ticks
+    void StepBetween();                 // PC: see acs_model.c
     int  Load(short no);                // FF3 0x00121090: model file A000_PK4 + no
     void SetCoord(SGDCOORDINATE *coord);  // FF3 0x00121170
     void FadeStep();                    // FF3 0x00121178: alpha += alpha_spd, clamped
@@ -34,6 +36,7 @@ public:
     /* 0x1c */ SGDCOORDINATE *coord;    // the player model's coordinate it hangs on (AcsModel::SetCoord)
     /* 0x20 */ float alpha_spd;         // added to alpha by AcsModel::FadeStep (PlyrAcsFadeCtrl sets it)
     /* 0x24 */ float alpha;             // 0..128, handed to the model (GameModel::SetAlpha)
+    int   stepped;                      // PC: StepBetween has done the tick's step
 };
 static_assert(offsetof(AcsModel, coord) == sizeof(GameModel), "AcsModel.coord (EE +0x1c)");
 static_assert(offsetof(AcsModel, alpha_spd) == offsetof(AcsModel, coord) + sizeof(SGDCOORDINATE *),

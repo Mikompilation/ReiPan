@@ -392,3 +392,23 @@ int DmgCamShotMain(APPROACH_CAMERA *app)
     }
     return 1;
 }
+
+// PC: not in FF3. Between two ticks: the shot the last one showed, where what it
+// follows is now; never the next one. 0: nothing to follow.
+int DmgCamShotBetween(APPROACH_CAMERA *app)
+{
+    DMG_CAM_SHOT *shot;
+
+    if (dmg_cam_shot_num == 0 || app->pEneWrk == nullptr || app->pEneWrk->state != ENE_STATE_ACT)
+        return 0;
+
+    shot = &dmg_cam_shot[dmg_cam_order[dmg_cam_cur]];
+    if (shot->dat->pos_follow != 1 && shot->dat->tgt_follow != 1)
+        return 0;
+    DmgCamShotUpdate(shot, app);
+    if (shot->dat->pos_follow == 1)
+        sceVu0CopyVector(app->PosInitVector, shot->pos);
+    if (shot->dat->tgt_follow == 1)
+        sceVu0CopyVector(app->NeckInitVector, shot->tgt);
+    return 1;
+}

@@ -2,6 +2,7 @@
 #include "reipan_rml_common.h"
 #include "reipan_rml_options.h"
 #include "reipan_rmlui.h"
+#include "../replay/reipan_replay.h"
 
 #include <RmlUi/Core.h>
 
@@ -308,8 +309,9 @@ int ReiPan_RmlPauseIsOpen(void)
 
 int ReiPan_RmlPauseConsumeResult(void)
 {
-    const int result = g_pause.result;
+    int result = g_pause.result;
     g_pause.result = REIPAN_RML_PAUSE_NONE;
+    ReiPan_ReplayValue(REIPAN_REPLAY_UI, &result, sizeof(result));
     return result;
 }
 }

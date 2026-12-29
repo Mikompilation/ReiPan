@@ -21,6 +21,7 @@
 #include "graphics/scene/IngameScene.h"   // ScnTestIngameInit / End / Main
 #include "graphics/effect/effect.h"
 #include "graphics/effect/effect_data.h"     // ScreenEffectParamInit, MonotoneSaveStore / LoadRestore
+#include "graphics/effect/effect_obj.h"      // PC: EffectWaterFlowBetween
 #include "graphics/effect/effect_oth.h"
 #include "ingame/enemy/ene_main.h"
 #include "graphics/graph2d/font.h"                     // FontTexSendVram
@@ -109,9 +110,14 @@
 #include "system/eeiop/file_cache.h"   // file_cache
 #include "ingame/story_menu.h"                         // IsLockTblOn, IsMenuEnable
 #include "ingame/cat/cat_ctrl.h"                       // CatCtrl*, CatMdlCreate
+#include "ingame/enemy/fly_ctrl.h"      // PC: FlyRuleBetween
 #include "graphics/graph2d/fade.h"
 #include "ingame/menu/menu_mouse.h"    // PC: the mouse in menus
 #include "reipan/gameplay/reipan_over_shoulder.h"   // PC: the over-the-shoulder camera
+#include "reipan/replay/reipan_replay.h"            // PC: ReiPan_TickTimeScope
+#include "ingame/ingame_effect.h"       // PC: IgEffectHandLightFlareCtrl
+#include "reipan/os/reipan_between.h"   // PC: ReiPan_BetweenMark
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -789,6 +795,7 @@ void IngameAfter(void)
 
 int IngameMain(u_int skip)
 {
+    ReiPan_TickTimeScope timed(REIPAN_TICK_LOGIC);      // PC
     int pause;
 
     model_collision_set.ClearHit();
@@ -867,6 +874,81 @@ int IngameMain(u_int skip)
         MemoNoticeMenuCheck();
 
     return GetGPhaseCtrl()->next != -1;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. IngameMain's part of a picture between two ticks: the player,
+// the NPCs, the cat, the flies and the camera go on from where the last tick left
+// them, by a part of a tick (reipan_step.h), in IngameMain's order. Enemies and
+// furniture do as they are drawn (EnemyMotionWorkOne, MapPutDraw). Everything else
+// stays, and all of this is taken back once the picture is drawn.
+
+void IngameMainBetween(u_int skip)
+{
+    const int plyr = AllPlyrIsReady() && (skip & 0x01) == 0;
+
+    LayoutAnimBetween();
+
+    // the drawing's own steps, on joints that are about to move
+    if (AllPlyrIsReady())
+        PlyrAcsBetween();
+    if ((skip & 0x80) == 0)
+    {
+        PlyrCameraAcsBetween();
+        CatAcsBetween();
+    }
+    if (AllPlyrIsReady())
+        EneMarkBetweenBegin();
+    PhotoObjBetweenBegin();
+
+    ReiPan_StepMoveBegin();
+    if (plyr)
+        PlayerMainBetween();
+    FlyRuleBetween();
+    if ((skip & 0x80) == 0)
+    {
+        PlyrCameraMainBetween();
+        CatMainBetween();
+    }
+    CameraMain();
+    // the flare's level, stepped by the drawing after the flare is drawn
+    if (AllPlyrIsReady() && IsMoviePhase() == 0)
+        IgEffectHandLightFlareCtrl();
+    EffectWaterFlowBetween(ReiPan_StepMove());
+    if (AllPlyrIsReady())
+        PhotoObjBetween(ReiPan_StepMove());
+    if (AllPlyrIsReady() && (skip & 0x08) == 0)
+        GetPhotoModeWrk()->Between(ReiPan_StepMove());
+    ReiPan_StepMoveEnd();
+}
+
+// PC: not in FF3 (ingame.h). What the last marked tick left for the pictures
+// after it.
+static void (*between_move)(void);
+static void (*between_draw)(void);
+
+void IngameBetweenMark(void (*move)(void), void (*draw)(void))
+{
+    between_move = move;
+    between_draw = draw;
+    ReiPan_BetweenMark();
+}
+
+void IngameBetweenDrop(void)
+{
+    between_draw = nullptr;
+}
+
+int IngameBetweenHas(void)
+{
+    return between_draw != nullptr;
+}
+
+void IngameBetweenRun(void)
+{
+    if (between_move != nullptr)
+        between_move();
+    between_draw();
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -976,6 +1058,8 @@ static void IngameSetDrawEnable(void)
 
 void IngameDrawSub(u_int skip)
 {
+    ReiPan_TickTimeScope timed(REIPAN_TICK_DRAW);       // PC
+
     skip |= PlyrGetDrawSkipFlags();
     ingame_draw_flags = skip;
 

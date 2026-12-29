@@ -16,6 +16,7 @@
 #include "ingame/photo/fndr_parts.h"    // LensGetFunc, LENS_FUNC_REFILL
 #include "ingame/plyr/player.h"         // PLYR_WRK, PlyrGetCurNo, PlyrEquip3Rate / 4Rate
 #include "ingame/sound/snd_ctrl.h"      // SndSePlay, SndSeIsPlaying, SndSeFadeStop
+#include "reipan/os/reipan_step.h"      // PC: ReiPan_StepMove
 #include "system/os/system.h"           // GetFrameTimeScale
 
 // The slow mode's SEs (player 1's bank).
@@ -201,13 +202,40 @@ void PlyrGaugeMain(PLYR_GAUGE *gauge)
     gauge->disp = disp;
 }
 
+// PC: the shown value part of a frame on; the gauge itself is the tick's.
+
+void PlyrGaugeBetween(PLYR_GAUGE *gauge, float k)
+{
+    float rate;
+    float step;
+
+    if (PlyrGetCurNo() != 1)
+        return;
+    rate = PlyrGaugeGetRate(gauge);
+    step = rate - gauge->disp;
+    if (step > 0.02f * k)
+        step = 0.02f * k;
+    else if (step < -0.02f * k)
+        step = -0.02f * k;
+    gauge->disp += step;
+}
+
 // The player's timer step: 0.6 with flag 4, else 1; 1 in the death scene;
 // times 0.67 in the slow mode. Held (modes 1..4) by a live targetable enemy
 // in a hold reaction, the enemy's own step instead (ENE_WRK.step).
 // The gauge is not read.
 // FF3 0x00129ea8.
 
+// PC: the step is shorter in a picture between two ticks (reipan_step.h).
+
 float PlyrGaugeTimeStep(PLYR_GAUGE *gauge)
+{
+    return PlyrGaugeTickStep(gauge) * ReiPan_StepMove();
+}
+
+// PC: a whole tick's.
+
+float PlyrGaugeTickStep(PLYR_GAUGE *gauge)
 {
     PLYR_WRK     *plyr;
     ENE_WRK *ene;

@@ -990,6 +990,7 @@ void LocalCopyLtoBAdrs(int type, uintptr_t ee_adrs, int v_adrs)
     sceGsStoreImage gs_simage[8];
     u_char         *dst;
     int             i;
+    bool            onSlots;
 
     if (type == 1)
     {
@@ -1016,8 +1017,15 @@ void LocalCopyLtoBAdrs(int type, uintptr_t ee_adrs, int v_adrs)
     sceGsSyncPath(0, 0);
     FlushCache(0);
 
+    // PC: emulated GS memory, which no draw writes, has nothing for a stash
+    // that is kept on slots (below).
+    onSlots = G2D_IS_EE_STASH(ee_adrs) && !G2D_IS_FRAMEBUFFER_BLOCK(v_adrs);
+
     dst = (u_char *)ReiPan_GetHostPointer(ee_adrs);
-    if (type == 1 || type == 3)
+    if (onSlots)
+    {
+    }
+    else if (type == 1 || type == 3)
     {
         sceGsExecStoreImage(&gs_simage[0], (u_long128 *)dst);
     }
@@ -1045,8 +1053,7 @@ void LocalCopyLtoBAdrs(int type, uintptr_t ee_adrs, int v_adrs)
 
         if (LocalCopyHostBufSize(type, &w, &h) != 0)
         {
-            if (G2D_IS_EE_STASH(ee_adrs) &&
-                !G2D_IS_FRAMEBUFFER_BLOCK(v_adrs))
+            if (onSlots)
             {
                 ReiPan_RendererCaptureGsBlock((u_int)ee_adrs, (u_int)v_adrs, w, h);
             }

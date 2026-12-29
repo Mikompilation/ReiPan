@@ -99,6 +99,7 @@ int   PlyrMdlRelease(u_char no);        // 0xff: the current player
 void  PlyrMdlReleaseAll(void);          // IngameEnd
 void  PlyrSeStopAll(u_char no);
 void  PlyrMdlMain(void);                // PlayerMain's last call
+void PlyrAcsBetween(void);              // PC: the accessories' own step in a picture between two ticks (AcsModel::StepBetween)
 void  PlyrAcsFadeCtrl(int no);          // req280[no] fades acs_mdl[no]
 int   PlyrMdlDrawAble(void);            // not crawling, lock 6 off
 void  PlyrMdlDraw(PLYR_WRK *plyr, u_int pass);   // the model and its AcsModels; pass bit 0x200: the viewfinder's pass

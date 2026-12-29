@@ -60,6 +60,7 @@
 #include "reipan/gs/reipan_gs_c.h"      // PC: ReiPan_GsUpload
 #include "sdk/libgraph.h"               // sceGsSetDefLoadImage, SCE_GS_PSMT8H
 #include "reipan/os/reipan_rand.h"      // ReiPan_Rand, REIPAN_RAND_MAXF
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "reipan/rendering/reipan_graph3d.h" // PC: ReiPan_Graph3dDrawEffectQuad
 #include "reipan/rendering/reipan_renderer.h" // PC: ReiPan_RendererDrawTexturedQuadClamp, SetGs2dDepth, the follow spans
 #include "graphics/effect/effect_sub.h" // CamChangeCheck, EffDispSprD2Direct, EffImageHalf32
@@ -937,6 +938,14 @@ void SetNega(EFFECT_CONT *ec)
             alp2 = (u_char)((int)((ec->out - ec->cnt) * 0x80) / (int)ec->out);
         else if (ec->flow == 3)
             ResetEffects(ec);
+        // PC: a part of a frame further on
+        if (ReiPan_StepAhead() != 0.0f && eff_wrk.stop_flg == 0)
+        {
+            if (ec->flow == 0)
+                alp2 = (u_char)(((float)ec->cnt + ReiPan_StepAhead()) * 128.0f / (float)ec->in);
+            else if (ec->flow == 2)
+                alp2 = (u_char)(((float)(ec->out - ec->cnt) - ReiPan_StepAhead()) * 128.0f / (float)ec->out);
+        }
         EffInKeepOutFlowCtrl(ec);
     }
     SubNega(col, col, col, alp, alp2);
@@ -1025,6 +1034,7 @@ void SetDeform(EFFECT_CONT *ec)
 {
     float ef;
     float phase;
+    const float ahead = (eff_wrk.stop_flg == 0) ? ReiPan_StepAhead() : 0.0f;    // PC
 
     ef = 0.0f;
     if (ec->dat.uc8[2] != eff_deform.otype)
@@ -1040,7 +1050,7 @@ void SetDeform(EFFECT_CONT *ec)
         {
             if (ec->in != 0)
             {
-                phase = ((float)ec->cnt * 90.0f) / (float)ec->in;
+                phase = (((float)ec->cnt + ahead) * 90.0f) / (float)ec->in;
                 ef = Vu0Sinf((phase * 3.1415927f) / 180.0f) * (float)ec->dat.uc8[3];
             }
         }
@@ -1052,7 +1062,7 @@ void SetDeform(EFFECT_CONT *ec)
         {
             if (ec->out != 0)
             {
-                phase = ((float)ec->cnt * 90.0f) / (float)ec->out + 90.0f;
+                phase = (((float)ec->cnt + ahead) * 90.0f) / (float)ec->out + 90.0f;
                 ef = Vu0Sinf((phase * 3.1415927f) / 180.0f) * (float)ec->dat.uc8[3];
             }
         }
@@ -1105,6 +1115,13 @@ struct DEFWORK                          /* 0x18 */
 };
 static_assert(sizeof(DEFWORK) == 0x18, "DEFWORK: rows of 33 are 0x318");
 static DEFWORK deform_dw[25][33];       // bss 0x3d4790
+
+// PC: how far a picture between two ticks is ahead, for what stops with the
+// effects (reipan_step.h); 0 in a tick.
+static inline float EffOthAhead(void)
+{
+    return (eff_wrk.stop_flg == 0) ? ReiPan_StepAhead() : 0.0f;
+}
 
 static float deform0_r;                 // sdata 0x36eca8
 static float deform3_r;                 // sdata 0x36ecf8
@@ -1327,10 +1344,12 @@ static void SetDeform0(int type, float rate, u_char alp)
         {
             if (j != 0 && j != 24 && i != 0 && i != 16)
             {
-                s = Vu0Sinf(((deform0_r + (float)i * 50.0f) * 3.1415927f) / 180.0f) * fw;
+                const float r = deform0_r + 6.0f * EffOthAhead();       // PC
+
+                s = Vu0Sinf(((r + (float)i * 50.0f) * 3.1415927f) / 180.0f) * fw;
                 vtw[i][j][0] += s;
                 if (type == 2)
-                    s = Vu0Sinf(((deform0_r + (float)j * 50.0f) * 3.1415927f) / 180.0f) * fw;
+                    s = Vu0Sinf(((r + (float)j * 50.0f) * 3.1415927f) / 180.0f) * fw;
                 vtw[i][j][1] += s;
             }
         }
@@ -1434,7 +1453,7 @@ static void SetDeform3(int type, float rate, u_char alp)
         for (j = 0; j < 33; j++)
         {
             const DEFWORK *dw = &deform_dw[i][j];
-            float lm = Vu0Sinf(dw->mm1 - deform3_r) * fw * dw->mm2;
+            float lm = Vu0Sinf(dw->mm1 - (deform3_r + 0.2f * EffOthAhead())) * fw * dw->mm2;
 
             vtw[i][j][2] = 0.0f;
             vtw[i][j][0] = dw->sss * dw->lll - dw->ccc * lm;
@@ -1546,7 +1565,7 @@ static void SetDeform4(int type, float rate, u_char alp)
     SetDeformGridST(scrdef);
     if (eff_deform.init != 0)
         SetDeformPolarInit(12.0f, sqrtf(152576.0f));
-    SetDeformShimmer(scrdef, fw, deform4_r, 0);
+    SetDeformShimmer(scrdef, fw, deform4_r + 0.02f * EffOthAhead(), 0);
     SetDeformStepR(&deform4_r);
 
     if (0.0f < rate && alp != 0)
@@ -1591,7 +1610,7 @@ static void SetDeform5(int type, float rate, u_char alp)
     fw = rate * 0.25f;
     if (eff_deform.init != 0)
         SetDeformPolarInit(2.0f, sqrtf(152576.0f));
-    SetDeformShimmer(scrdef, fw, deform5_r, 0);
+    SetDeformShimmer(scrdef, fw, deform5_r + 0.02f * EffOthAhead(), 0);
     SetDeformStepR(&deform5_r);
 
     if (0.0f < rate && alp != 0)
@@ -1614,7 +1633,7 @@ static void SetDeform6(int type, float rate, u_char alp)
     SetDeformGridST(scrdef);
     if (eff_deform.init != 0)
         SetDeformPolarInit(2.0f, sqrtf(152576.0f));
-    SetDeformShimmer(scrdef, fw, deform6_r, 1);
+    SetDeformShimmer(scrdef, fw, deform6_r + 0.02f * EffOthAhead(), 1);
     SetDeformStepR(&deform6_r);
 
     if (0.0f < rate && alp != 0)
@@ -2001,6 +2020,8 @@ void SubDither3(int type, float alp, float spd, u_char alpmx, u_char colmx)
     u_char b = 0x80;
     float  tx, ty, otx, oty, mvx, mvy;
     float  uspan, vspan;                // PC: 640 / 512 in the ROM
+    // PC: the waves' phase in a picture between two ticks
+    const float ahead = (eff_wrk.stop_flg == 0) ? spd * ReiPan_StepAhead() : 0.0f;
 
     if (!DitherIsFinder())
     {
@@ -2084,7 +2105,7 @@ void SubDither3(int type, float alp, float spd, u_char alpmx, u_char colmx)
         passes[i].uv[1] = (u_short)(int)(y * 16.0f);
         passes[i].uv[2] = (u_short)(int)((dither3_cx + uspan + (i == 1 ? 64.0f : 0.0f)) * 16.0f);
         passes[i].uv[3] = (u_short)(int)((dither3_cy + vspan + (i == 2 ? 64.0f : 0.0f)) * 16.0f);
-        const float phase = (dither3_cnf + i * 120.0f) * 3.1415927f / 180.0f;
+        const float phase = (dither3_cnf + ahead + i * 120.0f) * 3.1415927f / 180.0f;
         passes[i].alpha = (u_char)(int)((Vu0Sinf(phase) + 1.0f) * alp);
     }
     if (ds.alpreg == 0x41)
@@ -2196,6 +2217,7 @@ void SubDither4(float alp, float spd, u_char alpmx, u_char colmx)
     float cy;
     float uspan, vspan;                 // PC: 640 / 512 in the ROM
     int   u, v;
+    const float cnf = dither4_cnf + ((eff_wrk.stop_flg == 0) ? spd * ReiPan_StepAhead() : 0.0f);    // PC
 
     cy = dither4_cy - 1024.0f;
     if (cy <= -9908638.0f)
@@ -2253,7 +2275,7 @@ void SubDither4(float alp, float spd, u_char alpmx, u_char colmx)
     ds.v1 = (u_short)v;
     ds.u2 = Dither4PairHi(u, (int)((dither4_cx + uspan) * 16.0f));
     ds.v2 = Dither4PairHi(v, (int)((dither4_cy + vspan) * 16.0f));
-    SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf((dither4_cnf * 3.1415927f) / 180.0f) + 1.0f) * alp));
+    SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf((cnf * 3.1415927f) / 180.0f) + 1.0f) * alp));
 
     u = (int)((dither4_cx + 64.0f) * 16.0f);
     v = (int)(dither4_cy * 16.0f);
@@ -2261,7 +2283,7 @@ void SubDither4(float alp, float spd, u_char alpmx, u_char colmx)
     ds.v1 = (u_short)v;
     ds.u2 = Dither4PairHi(u, (int)((dither4_cx + uspan + 64.0f) * 16.0f));
     ds.v2 = Dither4PairHi(v, (int)((dither4_cy + vspan) * 16.0f));
-    SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf(((dither4_cnf + 120.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp));
+    SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf(((cnf + 120.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp));
 
     u = (int)(dither4_cx * 16.0f);
     v = (int)((dither4_cy + 64.0f) * 16.0f);
@@ -2269,7 +2291,7 @@ void SubDither4(float alp, float spd, u_char alpmx, u_char colmx)
     ds.v1 = (u_short)v;
     ds.u2 = Dither4PairHi(u, (int)((dither4_cx + uspan) * 16.0f));
     ds.v2 = Dither4PairHi(v, (int)((dither4_cy + vspan + 64.0f) * 16.0f));
-    SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf(((dither4_cnf + 240.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp));
+    SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf(((cnf + 240.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp));
     ReiPan_RendererFilmGrainEnd();      // PC
 
 step:
@@ -2287,6 +2309,7 @@ void SetDither3(EFFECT_CONT *ec)
     u_char type  = ec->dat.uc8[2];
     u_char alpmx = ec->dat.uc8[3];
     u_char colmx = ec->dat.uc8[4];
+    const float ahead = EffOthAhead();  // PC
 
     if ((ec->dat.uc8[1] & 4) != 0)
     {
@@ -2295,11 +2318,11 @@ void SetDither3(EFFECT_CONT *ec)
         }
         else if (ec->flow == 0)
         {
-            alp = (alp * (float)ec->cnt) / (float)ec->in;
+            alp = (alp * ((float)ec->cnt + ahead)) / (float)ec->in;
         }
         else if (ec->flow == 2)
         {
-            alp = (alp * (float)(ec->out - ec->cnt)) / (float)ec->out;
+            alp = (alp * ((float)(ec->out - ec->cnt) - ahead)) / (float)ec->out;
         }
         else
         {
@@ -2411,7 +2434,10 @@ void SetOverRap(EFFECT_CONT *ec)
         CopySprDToSpr2(&ds, &sd);
         ds.tex0   = 0x2000000264116bc0ULL;
         ds.z      = 0xfff00;
-        ds.alpreg = ((u_long)overlap_alp << 32) | 100;
+        // PC: a part of a frame further into the fade
+        const float left = overlap_alp
+            - (ec->dat.uc8[2] != 0 ? 128.0f / (float)ec->dat.uc8[2] : 8.0f) * ReiPan_StepAhead();
+        ds.alpreg = ((u_long)((left > 0.0f) ? left : 0.0f) << 32) | 100;
     }
     EffDispSprD2Direct(&ds);
 
@@ -2521,6 +2547,10 @@ int ScreenFlashDraw(void)
             a = 0;
         else
             a = (int)((screen_flash.time - screen_flash.cnt) * (u_int)screen_flash.alpha) / screen_flash.time;
+        // PC: a part of a frame further on
+        if (ReiPan_StepAhead() != 0.0f && screen_flash.time > screen_flash.cnt)
+            a = (u_int)(((float)(screen_flash.time - screen_flash.cnt) - ReiPan_StepAhead())
+                        * (float)screen_flash.alpha / (float)screen_flash.time);
         if (screen_flash.time <= screen_flash.cnt)
             screen_flash.mode = 0;
         if (screen_flash.mode == 0)
@@ -2531,6 +2561,9 @@ int ScreenFlashDraw(void)
     {
         if (screen_flash.time != 0)
             a = (int)(screen_flash.cnt * (u_int)screen_flash.alpha) / screen_flash.time;
+        if (ReiPan_StepAhead() != 0.0f && screen_flash.time > screen_flash.cnt)     // PC
+            a = (u_int)(((float)screen_flash.cnt + ReiPan_StepAhead())
+                        * (float)screen_flash.alpha / (float)screen_flash.time);
         over = screen_flash.time <= screen_flash.cnt;
         screen_flash.cnt++;
         if (over)
@@ -2975,6 +3008,8 @@ void EffSoraDrawSub(EFF_SORA_DAT *dat, float *rot)
     if (dat->period > 0)
     {
         scroll = ((sora_scroll << 12) / dat->period) & 0x7ff;
+        if (ReiPan_StepIsPartial())     // PC
+            scroll = (int)(((float)sora_scroll + ReiPan_StepAhead()) * 4096.0f / (float)dat->period) & 0x7ff;
         sora_scroll++;
         if (sora_scroll >= dat->period)
             sora_scroll -= dat->period;
@@ -2988,10 +3023,6 @@ void EffSoraDrawSub(EFF_SORA_DAT *dat, float *rot)
     cv[0] = 0;  cv[1] = 0;  cv[2] = s;  cv[3] = s;
     sceVu0RotMatrixY(m, unit, NormalizeAngle(-rot[1]));
     sceVu0RotMatrixX(m, m, NormalizeAngle(-rot[0]));
-    // PC: the sky's camera before its projection, so frame smoothing can turn
-    // the grid with an in-between camera (ReiPan_RendererSetSkyCamera); the
-    // host quads take GS pixels less the XYOFFSET.
-    ReiPan_RendererSetSkyCamera(&m[0][0], &sora_view_screen[0][0], 1728.0f, 1824.0f);
     sceVu0MulMatrix(m, sora_view_screen, m);
 
     p = (u_long *)StartDmaDirectTrans();
@@ -3010,10 +3041,8 @@ void EffSoraDrawSub(EFF_SORA_DAT *dat, float *rot)
         g = r;
         b = r;
     }
-    ReiPan_RendererBeginSkyLayer();     // PC
     p = EffSoraMakeGridPacket(p + 6, m, sora_rect, cu, cv, SORA_GRID_N, SORA_GRID_N,
                               scroll, 0, r, g, b, dat->alpha);
-    ReiPan_RendererEndSkyLayer();       // PC
     EndDmaDirectTrans((qword *)p);
 }
 
@@ -4090,6 +4119,32 @@ static int EffMapPartParticleStep(EFF_MAP_PARTICLE *part, EFF_MAP_PART *mp)
     return 1;
 }
 
+// PC: a stepped particle part of a step on, for a picture between two ticks:
+// the way the next step takes it but for that one's random kick. No dice, no
+// deaths: those are the ticks' own.
+static void EffMapPartParticleBetween(EFF_MAP_PARTICLE *part, const EFF_MAP_PART *mp)
+{
+    const float share = ReiPan_StepMove();
+    const float shrink = ReiPan_StepDecay(part->Shrink);
+    int i;
+
+    if (part->Alive == 0)
+        return;
+    if (part->Move != 0)
+    {
+        for (i = 0; i < 3; i++)
+        {
+            float vel = (part->Vel[i] + part->Acc[i] * mp->Damp) * mp->Damp;
+
+            if (i == 1)
+                vel += part->Rise;
+            part->Pos[i] += vel * share;
+        }
+    }
+    part->SizeW *= shrink;
+    part->SizeH *= shrink;
+}
+
 // PC: the host has no walker for this DIRECT chain, so each visible sprite
 // also goes to the 3D effect path as a camera-facing quad of the same
 // screen size at the particle's depth: the view's x / y axes in world space
@@ -4157,6 +4212,7 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
     float             floor;
     float             scale;
     float             iw, hw, hh;
+    float             ahead = 0.0f;     // PC
     int               vis;
     int               i, k;
 
@@ -4183,6 +4239,14 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
             else if (part->Timed == 0 && eff_map_part_land[mp->Type] != nullptr &&
                      floor < part->Pos[1])
                 eff_map_part_land[mp->Type](part, mp);
+        }
+        if (ReiPan_StepIsPartial())     // PC: on to this picture
+        {
+            ahead = ReiPan_StepAhead();
+            ReiPan_StepMoveBegin();
+            for (i = 0; i < mp->Num; i++)
+                EffMapPartParticleBetween(&mp->pPart[i], mp);
+            ReiPan_StepMoveEnd();
         }
     }
 
@@ -4222,7 +4286,9 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
         part->Visible = 1;
         part->DrawAlpha = (short)(int)((float)part->Alpha * rate);
         if (part->Timed != 0 && part->CntMax != 0)
-            part->DrawAlpha = (short)((part->DrawAlpha * (part->CntMax - part->Cnt)) / part->CntMax);
+            part->DrawAlpha = (ahead == 0.0f)
+                ? (short)((part->DrawAlpha * (part->CntMax - part->Cnt)) / part->CntMax)
+                : (short)((float)part->DrawAlpha * ((float)(part->CntMax - part->Cnt) - ahead) / (float)part->CntMax);
         if (0 < part->FadeIn)
         {
             int fade = part->FadeIn;
@@ -4230,7 +4296,9 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
             int n1   = (GetPALMode() != 0) ? 100 : 120;
             int n2   = (GetPALMode() != 0) ? 100 : 120;
 
-            part->DrawAlpha = (short)((a * (n1 - fade)) / n2);
+            part->DrawAlpha = (ahead == 0.0f)
+                ? (short)((a * (n1 - fade)) / n2)
+                : (short)((float)a * ((float)(n1 - fade) + ahead) / (float)n2);
         }
         if (part->FarFade != 0)
         {
@@ -4775,19 +4843,12 @@ int draw_distortion_particles2(float (*matLocalScreen)[4], float (*matLocalClip)
                 uv[k * 2 + 0] = distortion_stq[c][0] * tw;
                 uv[k * 2 + 1] = distortion_stq[c][1] * th;
             }
-            // Laid out on screen around the particle, so tied to it for frame
-            // smoothing's in-between cameras -- by where it is drawn, since
-            // matLocalClip is a guard-band volume, not the one the renderer
-            // projects with.
-            ReiPan_RendererBeginScreenAnchor(screen[0] - 2048.0f + 320.0f,
-                                             screen[1] - 2048.0f + 224.0f, clip[3]);
             ReiPan_RendererDrawTexturedQuadDepth(tx0, (const sceGsTex1 *)&tex1, xy, uv,
                                                  clip[2] / clip[3], clip[3],
                                                  (u_char)(int)part->color[0],
                                                  (u_char)(int)part->color[1],
                                                  (u_char)(int)part->color[2],
                                                  (u_char)(int)part->color[3]);
-            ReiPan_RendererEndAnchor();
         }
 
         part->color[0] = rr;
@@ -4962,6 +5023,38 @@ void EffDrip::Step()
     }
 }
 
+// PC: not in FF3. k of a frame on from the last Step: the fall, the growing and
+// the fading. It neither lands nor splashes.
+void EffDrip::Between(float k)
+{
+    if (active == 0)
+        return;
+    if (gravity > 0.0f)
+    {
+        pos[1] += (vel + (acc + gravity) * 0.9f) * 0.9f * k;
+        if (state == 3 && floor < pos[1])
+            pos[1] = floor;
+    }
+    if (state == 1)
+    {
+        const float n = GetPALMode() != 0 ? 12.0f : 15.0f;
+        const float t = (n - (float)timer - 1.0f + k) / n;
+
+        if (t > 0.0f && t <= 1.0f)
+        {
+            size = t * 0.2f;
+            alpha = (short)(int)(t * alpha_max);
+        }
+    }
+    else if (state == 4)
+    {
+        const float t = ((float)timer + 1.0f - k) / (GetPALMode() == 0 ? 3.0f : 2.0f);
+
+        if (t >= 0.0f && t <= 1.0f)
+            alpha = (short)(int)(t * alpha_max);
+    }
+}
+
 // A camera-facing sprite: kinds 0 / 1 effdat 58 (monochrome 59) in colour
 // row 0, kinds 2 / 3 effdat 59 in row 1; odd kinds twice the size.
 // FF3 0x001861f0.
@@ -5113,6 +5206,14 @@ void EffDripMgr::Draw()
 void EffDripMgr::Main()
 {
     Step();
+    if (ReiPan_StepAhead() != 0.0f)     // PC
+    {
+        for (int i = 0; i < EFF_DRIP_MAX; i++)
+        {
+            if (drip[i] != nullptr)
+                drip[i]->Between(ReiPan_StepAhead());
+        }
+    }
     Draw();
 }
 

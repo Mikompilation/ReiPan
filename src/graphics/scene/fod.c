@@ -219,6 +219,40 @@ int FodNextFrame(FOD_CTRL *fc, int scene_no)
     return 0;
 }
 
+// PC: not in FF3. For a picture between two ticks: the frame goes the share of
+// FodNextFrame's step on, and the camera and the lights are read there, between
+// two records, as PAL's step of 1.2 has the ROM do. Never between two shots: the
+// last frame of one, which is what the list has, stays until the tick that cuts. now_frame, which the
+// script goes by, stays the tick's.
+void FodMoveBetween(FOD_CTRL *fc, int scene_no, float share)
+{
+    const int *timing = SceneCutTimingGet(scene_no);
+    float      step   = GetPALMode() != 0 ? 1.2f : 1.0f;
+    float      last   = (float)fc->frame_max;
+    float      frame;
+
+    if (fc->resolution > 1)             // a frame of several ticks: they repeat it too
+        return;
+
+    for (; timing != nullptr && *timing != -1; timing++)
+    {
+        // Scene 0070's list has 2237, inside a shot, for the cut after 2195.
+        const int cut = (scene_no == 9 && *timing == 2237) ? 2195 : *timing;
+
+        if (fc->float_now_frame <= (float)cut)          // a shot's last frame
+        {
+            last = fminf(last, (float)cut);
+            break;
+        }
+    }
+    frame = fminf(fc->float_now_frame + step * share, last);
+    if (frame <= fc->float_now_frame)
+        return;
+    fc->float_now_frame = frame;
+    FodMoveCameraNextFrame(fc, frame);
+    FodMoveLightNextFrame(fc, frame);
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // Seek the three streams to frame from the top (scene scrubbing). The next
 // records and end_flg are left to the next FodNextFrame.
