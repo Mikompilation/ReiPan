@@ -1,5 +1,7 @@
 #include "reipan_rand.h"
 
+#include "reipan_rewind.h"
+
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>   // SDL_GetPerformanceCounter, for ReiPan_SRand(0)
 
@@ -14,6 +16,7 @@ namespace {
 // game never calls srand, so the EE's stream was the same on every boot.
 // ReiPan_SRand() is there for anyone who wants variety instead.
 Uint64 g_rand_state = 1;
+[[maybe_unused]] const int g_rand_added = ReiPan_RewindAdd(&g_rand_state, sizeof(g_rand_state));
 
 } // namespace
 
@@ -34,6 +37,11 @@ void ReiPan_SRand(unsigned long long seed)
 {
     // SDL_srand()'s convention: 0 means "pick something time-based for me".
     g_rand_state = seed ? (Uint64)seed : SDL_GetPerformanceCounter();
+}
+
+unsigned long long ReiPan_RandState(void)
+{
+    return (unsigned long long)g_rand_state;
 }
 
 } // extern "C"

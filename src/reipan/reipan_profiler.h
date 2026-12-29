@@ -187,11 +187,6 @@ void ReiPan_ProfilerSetFrameNote(const char *text);
 
 void ReiPan_ProfilerRecordGpuIdleWait(uint64_t wait_ticks);
 
-/* Time the renderer spent deliberately idle, spacing the presents of one
- * logical frame a CRTC field apart.  Subtracted from the renderer total the
- * same way the V-blank wait is subtracted from the game's, so `renderer_ms`
- * keeps meaning work done and the workload budget stays a budget. */
-void ReiPan_ProfilerRecordPresentWait(uint64_t wait_ticks);
 void ReiPan_ProfilerRecordSwapchainAcquire(int unavailable);
 void ReiPan_ProfilerRecordVblankPacing(uint64_t wait_ticks,
                                        int drained_vblanks,

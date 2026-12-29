@@ -19,6 +19,7 @@
 #include "common/cpp_heap.h"            // operator_new / operator_delete
 #include "graphics/motion/motion.h"     // MDL_MOT, MOT_CTRL
 #include "ingame/ingame_wrk.h"          // AnimeCodeManagerGame, AnimeCodeInterpretorGame
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // No script player or handler yet (Build makes them).
@@ -131,9 +132,14 @@ void GameAnimeModel::SetWorldMatrix(sceVu0FMATRIX m)
     if (mot == nullptr || scr == nullptr)
         return;
 
-    if (mot->GetBoneMotion()->blend == 0)
-        scr->Advance();
-    scr->Step();
+    // PC: not between two ticks: a motion that has ended plays to its last
+    // frame there, and the tick starts the next one.
+    if (!ReiPan_StepMoving())
+    {
+        if (mot->GetBoneMotion()->blend == 0)
+            scr->Advance();
+        scr->Step();
+    }
 
     GameModel::SetWorldMatrix(m);
 }

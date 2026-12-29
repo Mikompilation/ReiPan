@@ -37,6 +37,7 @@
 #include "ingame/menu/anim_2d.h"        // LayoutAnim*, Anim2dMsg*
 #include "ingame/photo/n_equip_tray.h"  // the NPC data / motion helpers
 #include "ingame/plyr/player.h"         // PLYR_WRK, GetPlyrAreaNo
+#include "ingame/plyr/acs_model.h"      // PC: AcsModel::StepBetween
 #include "ingame/plyr/plyr_mdl.h"       // PlyrFinderModeEnd, PlyrIsFinderModeOff
 #include "ingame/plyr/plyr_sub.h"       // AllPlyrIsReady, PlyrGetJointPos
 #include "ingame/plyr/unit_ctl.h"       // UnitGetTrgtRot
@@ -44,6 +45,7 @@
 #include "ingame/story_menu.h"          // LockTblInc / Dec, IsLockTblOn / Cnt
 #include "main/gphase.h"                // GetGPhaseCtrl
 #include "reipan/os/reipan_rand.h"      // PC: ReiPan_Rand
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "system/os/system.h"           // GetFrameTimeScale, GetPALMode
 #include "system/pad/pad_ctrl.h"        // CheckPadTrgPlaySe, pad_key
 
@@ -466,6 +468,11 @@ static void PlyrCameraVisibleCheck(PLYR_CAMERA_WRK *cam)
 // runs its faces, model, move, random faces, act block and watch.
 // FF3 0x0021ed30
 
+// PC: the place and facing an NPC was last posed at, and those its move left for
+// the next pose: a picture between two ticks has it on its way there.
+static sceVu0FVECTOR plyr_camera_posed[PLYR_CAMERA_NUM][2];
+static sceVu0FVECTOR plyr_camera_left[PLYR_CAMERA_NUM][2];
+
 static void PlyrCameraUpdate(void)
 {
     PLYR_CAMERA_WRK *cam;
@@ -505,8 +512,12 @@ static void PlyrCameraUpdate(void)
         }
 
         PlyrCameraFaceUpdate(cam);
+        memcpy(plyr_camera_posed[no][0], cam->pos, sizeof(sceVu0FVECTOR));     // PC
+        memcpy(plyr_camera_posed[no][1], cam->rot, sizeof(sceVu0FVECTOR));
         cam->mdl->UpdateMatrix();
         PlyrCameraMoveUpdate(cam);
+        memcpy(plyr_camera_left[no][0], cam->pos, sizeof(sceVu0FVECTOR));      // PC
+        memcpy(plyr_camera_left[no][1], cam->rot, sizeof(sceVu0FVECTOR));
         PlyrCameraBlinkUpdate(no);
         PlyrCameraAcsUpdate(cam);
         PlyrCameraSeVolUpdate(no);
@@ -514,6 +525,55 @@ static void PlyrCameraUpdate(void)
         if (cam->free != 0)
             PlyrCameraActStep(&cam->act);
         PlyrCameraVisibleCheck(cam);
+    }
+}
+
+// PC: not in FF3. Between two ticks (ReiPan_StepMoving): the pose, the way the
+// last tick has given them, and the watch. One that something else has put
+// elsewhere since is shown as the tick had it.
+
+void PlyrCameraMainBetween(void)
+{
+    s_char no;
+    s_char i;
+
+    for (no = 0; no < PLYR_CAMERA_NUM; no++)
+    {
+        PLYR_CAMERA_WRK *cam   = GetPlyrCameraWrk(no);
+        const float     *pos   = plyr_camera_posed[no][0];
+        const float     *left  = plyr_camera_left[no][0];
+        const float      part  = ReiPan_StepMove();
+
+        if (cam->ready == 0 || cam->mdl == nullptr || cam->mdl->mot == nullptr)
+            continue;
+        if (memcmp(left, cam->pos, sizeof(sceVu0FVECTOR)) != 0
+            || memcmp(plyr_camera_left[no][1], cam->rot, sizeof(sceVu0FVECTOR)) != 0)
+            continue;
+        for (i = 0; i < 3; i++)
+            cam->pos[i] = pos[i] + (left[i] - pos[i]) * part;
+        // the turn of a blend that has just ended is still in the pose
+        if (cam->mdl->mot->GetBoneMotion() != nullptr && cam->mdl->mot->GetBoneMotion()->BlendJustEnded())
+            memcpy(cam->rot, plyr_camera_posed[no][1], sizeof(sceVu0FVECTOR));
+        cam->mdl->UpdateMatrix();
+        PlyrCameraWatchUpdate(cam, cam->eye_pos_on != 0 ? cam->eye_pos : nullptr);
+    }
+}
+
+// PC: what they wear is stepped as it is drawn; before they move (AcsModel).
+
+void PlyrCameraAcsBetween(void)
+{
+    for (s_char no = 0; no < PLYR_CAMERA_NUM; no++)
+    {
+        PLYR_CAMERA_WRK *cam = GetPlyrCameraWrk(no);
+
+        if (cam->ready == 0 || cam->visible == 0)
+            continue;
+        for (int i = 0; i < 4; i++)
+        {
+            if (cam->acs[i] != nullptr)
+                cam->acs[i]->StepBetween();
+        }
     }
 }
 

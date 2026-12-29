@@ -25,6 +25,7 @@
 #include "system/eeiop/fileload.h"              // FileLoadReqEE, FileLoadIsEnd2
 #include "system/os/sys_heap.h"                 // GetSystemHeapWrkP
 #include "system/os/system.h"                   // SYS_WRK, GetSysWrk
+#include "reipan/os/reipan_step.h"                      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // The object's position into pos: ghost kinds 0..2 from their enemy work,
@@ -267,7 +268,8 @@ static void EvChapterDispDraw(void)
         ev_chapter_disp.cnt = 0;
         // fall through
     case EV_CHAPTER_FADE_IN:
-        alpha = (int)(Vu0Sinf(((float)ev_chapter_disp.cnt * 1.5707964f) / 10.0f) * 128.0f) & 0xff;
+        // PC: between two ticks the fades count on by the part of one
+        alpha = (int)(Vu0Sinf((((float)ev_chapter_disp.cnt + ReiPan_StepAhead()) * 1.5707964f) / 10.0f) * 128.0f) & 0xff;
         if (++ev_chapter_disp.cnt >= 10) {
             ev_chapter_disp.cnt = 0;
             ev_chapter_disp.fade = EV_CHAPTER_FADE_HOLD;
@@ -280,7 +282,7 @@ static void EvChapterDispDraw(void)
         }
         break;
     case EV_CHAPTER_FADE_OUT:
-        alpha = (int)(Vu0Sinf(((float)ev_chapter_disp.cnt * 1.5707964f) / 30.0f) * 128.0f) & 0xff;
+        alpha = (int)(Vu0Sinf((((float)ev_chapter_disp.cnt - ReiPan_StepAhead()) * 1.5707964f) / 30.0f) * 128.0f) & 0xff;
         if (--ev_chapter_disp.cnt <= 0)
             ev_chapter_disp.step = EV_CHAPTER_STEP_END;
         break;

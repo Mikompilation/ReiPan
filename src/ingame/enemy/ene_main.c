@@ -17,6 +17,7 @@
 #include "graphics/game_anime_model.h"           // GameAnimeModel::SetAnimeSpeed
 #include "graphics/graph3d/gra3d.h"             // gra3dcamGetPosition
 #include "ingame/char_model.h"               // CharModel::GetRootMove
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "ingame/camera/finder_camera.h"        // GetFinderModeWrk
 #include "ingame/enemy/enemy.h"                 // EnemyWrkClear, SetEneMahiMode, FUN_0019xxxx
 #include "ingame/enemy/fly_ctrl.h"              // FlyRule
@@ -191,6 +192,7 @@ static void EnemyActOne(ENE_WRK *ene)
     int           i;
     short         id;
 
+    EneGlideSet(ene, 0.0f, 0.0f, 0.0f); // PC
     if (IsLockTblOn(8))
         return;
     if (IsLockTblOn(ene->type == 2 ? 10 : 9))
@@ -342,7 +344,10 @@ void EnemyDrawOne(ENE_WRK *ene, u_int flags)
                 EneAuraFrameBegin();
                 ene->mdl->DrawMdl();
                 EneAuraFrameEnd(fx);
-                EneAuraDraw(fx, ene->alpha, ene->aura_time);
+                // PC: the wobble's phase goes on with the picture
+                EneAuraDraw(fx, ene->alpha,
+                            ene->aura_time + (((flags & 0x200) == 0 && (ene->flags & 0x400000) == 0)
+                                                  ? 2.0f * ReiPan_StepAhead() : 0.0f));
             }
         }
         else
@@ -368,16 +373,190 @@ void EnemyDrawOne(ENE_WRK *ene, u_int flags)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. The pictures between two ticks. An enemy is posed by being
+// drawn, so such a picture first does what the tick's drawing did, then goes on
+// from there by a part of a step: its turn, its move and its pose. Nothing it
+// decides, counts or takes is in here. One that is tied to another (EnemyActOne)
+// goes as far as that one has.
+
+// Its step this tick that its script did rather than its motion (enemy_act.c):
+// it goes on like that.
+static sceVu0FVECTOR ene_glide[ENE_WRK_MAX];
+// Set once it has been moved in this picture; taken back with everything else.
+static u_char        ene_between[ENE_WRK_MAX];
+// Set once it has done its tick's own step in this picture, likewise.
+static u_char        ene_ticked[ENE_WRK_MAX];
+// ... and how far, for those tied to it: pos, rot.
+static sceVu0FVECTOR ene_shift[ENE_WRK_MAX][2];
+
+void EneGlideSet(ENE_WRK *ene, float x, float y, float z)
+{
+    float *v = ene_glide[ene - ene_wrk];
+
+    v[0] = x;
+    v[1] = y;
+    v[2] = z;
+    v[3] = 0.0f;
+}
+
+// The one it is tied to, nullptr: none. keep_rot: it does not turn with it.
+static ENE_WRK *EneLeader(ENE_WRK *ene, int *keep_rot)
+{
+    int no;
+    int i;
+    int k;
+
+    *keep_rot = 0;
+    if (ene->dat == nullptr || ene->type == 2)
+        return nullptr;
+    if ((ene->flags2 & (0x40000000 | 0x20000)) != 0 && ene->dat->link[0] >= 0)
+    {
+        no = SearchEneWrkNo(ene->type, ene->dat->link[0]);
+        *keep_rot = (ene->flags2 & 0x20000) == 0;
+        return no >= 0 && &ene_wrk[no] != ene ? &ene_wrk[no] : nullptr;
+    }
+    for (i = 0; i < ENE_WRK_MAX; i++)
+    {
+        ENE_WRK *other = &ene_wrk[i];
+
+        if (other == ene || other->state != ENE_STATE_ACT || other->type != ene->type
+            || other->dat == nullptr || (other->flags2 & 0x100000) == 0)
+            continue;
+        for (k = 0; k < 8; k++)
+        {
+            if (other->dat->link[k] == ene->id)
+                return other;
+        }
+    }
+    return nullptr;
+}
+
+static void EnemyMotionTick(ENE_WRK *ene)
+{
+    if (ene_ticked[ene - ene_wrk] != 0)
+        return;
+    ene_ticked[ene - ene_wrk] = ReiPan_StepIsPartial() != 0;
+    static_cast<GameAnimeModel *>(ene->mdl)->SetAnimeSpeed(ene->step);
+    ene->mdl->UpdateMatrix();
+    EneMdlWatchUpdate(ene);
+}
+
+// What EnemyMotionBetween() below will move it by, for the damage camera, which
+// comes before it and looks at it. In a moving scope, which it leaves for the
+// tick's own step: the next move goes on from there. That stays, the move does not.
+void EneShiftBetween(ENE_WRK *ene, float *pos, float *rot)
+{
+    static ENE_WRK kept;
+    const float    part = ReiPan_StepMove();
+    int            keep_rot;
+    int            i;
+    ENE_WRK       *leader = EneLeader(ene, &keep_rot);
+    ENE_WRK       *who    = leader != nullptr ? leader : ene;
+
+    memset(pos, 0, sizeof(sceVu0FVECTOR));
+    memset(rot, 0, sizeof(sceVu0FVECTOR));
+    if (IsLockTblOn(0xb) != 0 || who->state != ENE_STATE_ACT || who->_554 == 0xff || who->mdl == nullptr
+        || IsLockTblOn(8) != 0 || IsLockTblOn(who->type == 2 ? 10 : 9) != 0
+        || ((who->flags | ene->flags) & 1) != 0)
+        return;
+
+    ReiPan_StepMoveEnd();
+    EnemyMotionTick(who);
+    ReiPan_StepMoveBegin();
+
+    memcpy(&kept, who, sizeof(kept));
+    who->step *= part;
+    static_cast<GameAnimeModel *>(who->mdl)->SetAnimeSpeed(who->step);
+    EneMoveCtrl(who);
+    for (i = 0; i < 3; i++)
+    {
+        pos[i] = who->pos[i] - kept.pos[i] + ene_glide[who - ene_wrk][i] * part;
+        rot[i] = leader != nullptr && keep_rot != 0 ? 0.0f : who->rot[i] - kept.rot[i];
+    }
+    memcpy(who, &kept, sizeof(kept));
+    static_cast<GameAnimeModel *>(who->mdl)->SetAnimeSpeed(who->step);
+}
+
+static void EnemyMotionBetween(ENE_WRK *ene)
+{
+    const int     idx    = (int)(ene - ene_wrk);
+    const float  *glide  = ene_glide[idx];
+    const float   step   = ene->step;
+    const float   part   = ReiPan_StepShare();
+    ENE_WRK      *leader;
+    sceVu0FVECTOR was;
+    sceVu0FVECTOR was_rot;
+    int           keep_rot;
+    int           i;
+
+    ene_between[idx] = 1;               // first: two might be tied to each other
+    memset(ene_shift[idx], 0, sizeof(ene_shift[idx]));
+    EneCopyVector(was, ene->pos);
+    EneCopyVector(was_rot, ene->rot);
+
+    leader = EneLeader(ene, &keep_rot);
+    if (leader != nullptr && leader->state == ENE_STATE_ACT && leader->mdl != nullptr)
+        EnemyMotionWorkOne(leader);     // nothing if it has gone already
+
+    ReiPan_StepMoveBegin();
+    ene->step = step * part;
+    static_cast<GameAnimeModel *>(ene->mdl)->SetAnimeSpeed(ene->step);
+    if (IsLockTblOn(8) == 0 && IsLockTblOn(ene->type == 2 ? 10 : 9) == 0 && (ene->flags & 1) == 0)
+    {
+        if (leader != nullptr)
+        {
+            for (i = 0; i < 3; i++)
+            {
+                ene->pos[i] += ene_shift[leader - ene_wrk][0][i];
+                if (keep_rot == 0)
+                    ene->rot[i] += ene_shift[leader - ene_wrk][1][i];
+            }
+        }
+        else
+        {
+            EneMoveCtrl(ene);
+            for (i = 0; i < 3; i++)
+                ene->pos[i] += glide[i] * part;
+        }
+        for (i = 0; i < 3; i++)
+        {
+            ene_shift[idx][0][i] = ene->pos[i] - was[i];
+            ene_shift[idx][1][i] = ene->rot[i] - was_rot[i];
+        }
+
+        // Its deforms hang on the joint the tick read: by as much as it moved,
+        // towards the camera this picture has.
+        if (ene->eff.deform[0] != nullptr || ene->eff.deform[1] != nullptr)
+        {
+            sceVu0FVECTOR joint;
+
+            EneCopyVector(joint, ene->jpos1);
+            for (i = 0; i < 3; i++)
+                ene->jpos1[i] += ene_shift[idx][0][i];
+            EneEffPosUpdate(ene);
+            EneCopyVector(ene->jpos1, joint);
+        }
+    }
+    ene->mdl->UpdateMatrix();
+    EneMdlWatchUpdate(ene);
+    ene->step = step;
+    ReiPan_StepMoveEnd();
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // FF3 0x00187268
 
 void EnemyMotionWorkOne(ENE_WRK *ene)
 {
     if (IsLockTblOn(0xb) || ene->state != ENE_STATE_ACT || ene->_554 == 0xff)
         return;
+    if (ene_between[ene - ene_wrk] != 0)    // PC
+        return;
 
-    static_cast<GameAnimeModel *>(ene->mdl)->SetAnimeSpeed(ene->step);
-    ene->mdl->UpdateMatrix();
-    EneMdlWatchUpdate(ene);
+    EnemyMotionTick(ene);               // PC: the ROM has it here
+
+    if (ReiPan_StepIsPartial())         // PC
+        EnemyMotionBetween(ene);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -703,12 +882,18 @@ static void EneMoveCtrl(ENE_WRK *ene)
     float         d_new;
     float         d_old;
     float         dy;
+    sceVu0FVECTOR heading;              // PC: rot, for the move
+    // PC: between two ticks the turn of a blend that the last one ended is still
+    // in the pose, not in rot.
+    const int     keep = ReiPan_StepMoving()
+                         && static_cast<GameMotionModel *>(ene->mdl)->mot->GetBoneMotion()->BlendJustEnded();
 
     EneMotMoveGet(ene);
 
     if (ene->rot_add[1] != 0.0f)
     {
-        sceVu0AddVector(ene->rot, ene->rot, ene->rot_add);
+        if (!keep)                      // PC
+            sceVu0AddVector(ene->rot, ene->rot, ene->rot_add);
     }
     else if (ene->turn_spd != 0.0f)
     {
@@ -736,7 +921,10 @@ static void EneMoveCtrl(ENE_WRK *ene)
     tmp[3] = ene->turn[3] * ene->step;
     sceVu0AddVector(ene->rot, ene->rot, tmp);
     RotLimitChk(&ene->rot[1]);
-    RotVectorZXY(ene->move, ene->move, ene->rot);
+    EneCopyVector(heading, ene->rot);
+    if (keep)                           // PC
+        sceVu0AddVector(heading, heading, ene->rot_add);
+    RotVectorZXY(ene->move, ene->move, heading);            // PC: rot
     if ((ene->flags & (u_long)0x800000000) != 0)
         ene->move[1] = 0.0f;
 

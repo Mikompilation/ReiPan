@@ -3,6 +3,7 @@
 #include "reipan_rmlui.h"
 #include "reipan_ui.h"
 #include "../io/reipan_input.h"
+#include "../os/reipan_between.h"
 #include "../reipan_config.h"
 #include "../rendering/reipan_renderer.h"
 #include "../gameplay/reipan_over_shoulder.h"
@@ -505,31 +506,19 @@ std::string HdrHelp()
     return text;
 }
 
-/* The one frame-rate choice the menu offers.  Unlocked asks for as many
- * frames between the game's own as fit -- the present loop clamps the
- * request to the display's refreshes in a tick and to the time the tick has
- * to spare, so 60 a second on a 60 Hz display, 90 on a 90 Hz one and at most
- * 120 -- with the camera and the world blended into them; Original presents
- * each tick once, as the PS2 did.  The separate knobs stay in the menu bar's
- * Frame smoothing menu. */
-bool FramerateUnlocked()
+/* Original draws each tick once, as the PS2 did; the others draw more of them
+ * (reipan_between.h), Unlocked as many as the display shows.  Another number,
+ * from reipan.ini or the menu bar, shows as the nearest of these. */
+int FramerateChoice()
 {
-    return ReiPan_RendererGetExtraPresents() != 0 &&
-           ReiPan_RendererGetPresentInterpolation() != 0;
+    const int rate = ReiPan_BetweenGetRate();
+    return rate == 0 ? 0 : (rate > 0 && rate <= 60 ? 1 : 2);
 }
 
-void SetFramerateUnlocked(bool unlocked)
+void SetFramerateChoice(int choice)
 {
-    if (unlocked)
-    {
-        ReiPan_RendererSetExtraPresents(3);
-        ReiPan_RendererSetPresentInterpolation(1);
-        ReiPan_RendererSetGeometryInterpolation(1);
-    }
-    else
-    {
-        ReiPan_RendererSetExtraPresents(0);
-    }
+    ReiPan_BetweenSetRate(choice == 0 ? 0
+                                      : (choice == 1 ? 60 : REIPAN_PICTURES_DISPLAY));
 }
 
 Page DisplayPage()
@@ -545,11 +534,10 @@ Page DisplayPage()
         [](int mode) { ReiPan_RendererSetWindowMode(mode); }));
     rows.push_back(Choice(
         "Framerate",
-        Fixed("Original keeps the PS2's frame rate. Unlocked draws frames "
-              "between the game's own, up to your display's refresh rate or "
-              "120 a second; the game itself still runs at its own speed."),
-        {"Original", "Unlocked"}, [] { return FramerateUnlocked() ? 1 : 0; },
-        [](int unlocked) { SetFramerateUnlocked(unlocked != 0); }));
+        Fixed("Original keeps the PS2's 30 frames a second. Unlocked draws as "
+              "many as your display shows, fewer where a room is too heavy for "
+              "it. The game itself runs at its own speed in all three."),
+        {"Original", "60", "Unlocked"}, FramerateChoice, SetFramerateChoice));
     rows.push_back(Choice(
         "Aspect ratio",
         Fixed("Auto fills the window and shows more of the world at the "

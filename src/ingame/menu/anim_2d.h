@@ -234,6 +234,7 @@ int MsgPicGetPicNo(int key, int page);
 // ---- layout animations ----
 void         Anim2dInit(void);
 void         LayoutAnimMain(void);                  // once per frame from the menus/phases
+void LayoutAnimBetween(void);               // PC: its part of a picture between two ticks
 int          LayoutAnimStart(int type, int arg);    // slot 0..7, -1 when none free
 void         LayoutAnimReset(int slot);             // slot < 0: all
 void         LayoutAnimResetOne(int slot);

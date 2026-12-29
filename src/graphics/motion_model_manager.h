@@ -39,6 +39,7 @@ public:
     void SetClothWind(int no, const float *dir, int period, float power) override;  // FF3 0x00210dc8, +0x1c
     void StopClothWind(int no) override;                                        // FF3 0x00210ec0, +0x20
     void SetSpeed(float speed) override;                                        // FF3 0x00211170, +0x24
+    void PoseAt(float *matrix, float frame);    // PC: the bones alone posed at that frame, which is not kept
     void SetFrame(float frame) override;                                        // FF3 0x00211200, +0x28
     void StopShape(int no) override;                                            // FF3 0x002112c8, +0x2c
     void StopShapeAll(void) override;                                           // FF3 0x00211300, +0x30
@@ -50,6 +51,7 @@ public:
     int  GetShapeNum(void) override { return shp_num; }                         // FF3 0x002bd850, +0x48 (inline)
     void SetShapeLoop(int no, int loop) override;                               // FF3 0x00210b98, +0x4c
     // +0x50 GetCollision: ModelManager's (0x002bd838).
+    bool MovesBetween() const override;                                         // PC
 
     /* 0x0c */ ModelCcs     *ccs;           // the chains; may be nullptr
     /* 0x10 */ BmdMotion    *bmd_mot;       // the bone motion; may be nullptr

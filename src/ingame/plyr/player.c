@@ -73,6 +73,7 @@
 #include "graphics/effect/effect_sub.h" // Get2PDist3D, WorldToScreenPos
 #include "reipan/gameplay/reipan_haptic_cues.h"     // PC: what the rumble is for
 #include "reipan/gameplay/reipan_over_shoulder.h"   // PC: the over-the-shoulder camera
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -269,6 +270,86 @@ int PlayerMain(void)
     PlyrMdlMain();
 
     return ingame_wrk.plyr_wrk->_234 != 0;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. PlayerMain between two ticks (ReiPan_StepMoving), from what
+// the last one left: her control, move and pose by a part of a step, and none
+// of the checks, timers and actions. What it changes is taken back once the
+// picture is drawn. In damage, death, a door and on a ladder she goes where the
+// motion that is playing takes her, so that is all there is to go on with.
+
+// The damage types whose ghost PlyrDamageCtrl moves along in modes 2 and 3.
+static int PlyrDmgIsHold(const PLYR_WRK *plyr)
+{
+    switch ((u_short)plyr->dmg_type)
+    {
+    case 3:
+    case 4:
+    case 5:
+    case 10:
+    case 11:
+        return 1;
+    case 6:
+        return plyr->mode == PLYR_MODE_DMG3;
+    default:
+        return 0;
+    }
+}
+
+void PlayerMainBetween(void)
+{
+    PLYR_WRK *plyr = ingame_wrk.plyr_wrk;
+    u_long    flags;
+    int       bits;
+
+    if (GetGPhaseCtrl()->next == 0x22 || IsLockTblOn(2) || plyr->_2e4 == 0)
+        return;
+    PlyrAnimeEndCheck();
+    PlyrMapCamCheck();                  // a cut holds her heading
+
+    flags = plyr->flags;
+    bits  = plyr->_0e0;
+    if ((bits & 2) != 0)                // looking at the cat: CatViewCtrl
+        return;
+    if ((flags & PLYR_FLG_HOLD) != 0)
+    {
+        if ((flags & (PLYR_FLG_400000 | PLYR_FLG_800000)) == PLYR_FLG_800000 && (u_char)(plyr->mode - 1) >= 4)
+        {
+            plyr->flags2 &= ~(u_long)0xf;
+            if (plyr->status != 1 && plyr->status != 3 && IsLockTblOn(3) == 0)
+            {
+                if ((bits & 1) == 0)
+                    PlyrFinderMoveCtrl();
+                else if (PeepStateIsLook())
+                    PeepLookCtrl();
+            }
+        }
+    }
+    else if ((flags & PLYR_FLG_PZL) != 0)
+    {
+        if ((flags & PLYR_FLG_4000000) == 0 && (flags & PLYR_FLG_8000000) != 0)
+            PlyrCrawlMove();
+        else if ((flags & (PLYR_FLG_4000000 | PLYR_FLG_8000000)) == 0)
+            plyr->crawl_h -= ReiPan_StepMove();     // PlyrCrawlEnd
+    }
+    else if (plyr->mode == PLYR_MODE_NORMAL || plyr->mode == PLYR_MODE_11)
+    {
+        PlyrNormalCtrl();
+    }
+
+    // a ghost that holds her moves with her (PlyrDamageCtrl, PlyrDeathEneFollow)
+    if (plyr->ene_no < ENE_WRK_MAX
+        && (((plyr->mode == PLYR_MODE_DMG2 || plyr->mode == PLYR_MODE_DMG3) && PlyrDmgIsHold(plyr))
+            || (plyr->mode == PLYR_MODE_7 && (plyr->death_step == 8 || plyr->death_step == 9))))
+    {
+        for (int i = 0; i < 3; i++)
+            ene_wrk[plyr->ene_no].pos[i] += plyr->hold_move[i] * ReiPan_StepMove();
+    }
+
+    PlyrAnimeCtrl();
+    PlyrMoveUpdate();
+    PlyrMdlMain();
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1586,6 +1667,8 @@ void PlyrNormalCtrl(void)
         }
     }
 
+    if (ReiPan_StepMoving())            // PC: decided by ticks only
+        return;
     status = ingame_wrk.plyr_wrk->status;
     if (status != 1 && status != 3 && IsLockTblOn(3) == 0)
         PlyrFinderStartCheck();
@@ -3395,6 +3478,31 @@ void PlyrMapPosUpdate(void)
     MapAreaNoSet(area);
 }
 
+// PC: not in FF3. Between two ticks: she has gone the share of a whole step from
+// from, once the walls have had their say on the whole. Asked about a part of a
+// step they answer differently -- in a corner each pushes her into the other, by
+// as much as she went in -- and she would shake there. The floor is where she is.
+
+void PlyrMapPosShare(const float *from, float share)
+{
+    PLYR_WRK *plyr = ingame_wrk.plyr_wrk;
+    int       area, a, i;
+
+    if (plyr->mode == PLYR_MODE_5 || MapLoadCheckLoadNow() != 0)
+        return;
+
+    for (i = 0; i < 3; i++)
+        plyr->pos[i] = from[i] + (plyr->pos[i] - from[i]) * share;
+    area = GetPlyrAreaNo();
+    a    = MapAreaAtPos(plyr->floor, plyr->pos);
+    if (a >= 0)
+        area = a;
+    MapAreaGetHeight(plyr->pos, plyr->pos, area, 1);
+    plyr->mh_no = RcbUpdateMhNo(MapLoadGetAreaData(area, 3), plyr->mh_no, plyr->pos, &plyr->floor);
+    MapSnapSetFloor(plyr->floor);
+    MapAreaNoSet(area);
+}
+
 // A map hit object of that kind where the player stands (map kinds 0, 1
 // and 3 look it up by room).
 // FF3 0x002362b0 (FF3-only).
@@ -3643,6 +3751,7 @@ static const float plyr_equip4_rate[4] = { 1.0f, 0.95f, 0.9f, 0.85f };
 // cur one step towards target, stopping on it.
 static float PlyrLookStep(float cur, float target, float step)
 {
+    step *= ReiPan_StepMove();          // PC
     if (cur < target)
     {
         cur += step;

@@ -313,6 +313,7 @@ struct LANTERN                          /* 0xd0 on the EE */
     void ClearState();                                     // FF3 0x00166c10 (LanternClearState)
     void SetFlameCnt();                                    // FF3 0x00166c20 (LanternSetFlameCnt)
     void Step();                                           // FF3 0x00166c50 (LanternStep)
+    void DrawBetween(float k);                             // PC: drawn part of a frame on
     int IsVisible();                                       // FF3 0x00166ca0 (LanternIsVisible)
     void Draw();                                           // FF3 0x00166d18 (LanternDraw)
     int PushByPlayer(float r, float *ppos, float *pmove);  // FF3 0x00166f90 (LanternPushByPlayer)
@@ -917,6 +918,7 @@ void EffectWaterFlowDelete(int Id);                 // FF3 0x0016e500: also MapD
 void EffectLightComeInRegist(void *pSgdTop, int MapBuffId, int Type);  // FF3 0x0016e0c8: a LIGHT_COME_IN entry (list 0x3c3d20; Type 1: 0xa0, 2: 100, else 0x69)
 void EffectWaterFlowRegist(void *pSgdTop, int Id, int MoveType);   // FF3 0x0016e478: a water-flow entry (list 0x3c3d30), its material alpha set
 const WATER_FLOW_MOVE_DAT *EffectWaterFlowGetMoveDat(int MoveType);  // FF3 0x0016e450: a move type's row, row 0 past 11 (also IgEffectWaterFlowModelDraw)
+void EffectWaterFlowBetween(float k);                       // PC: the scroll part of a frame on (IngameMainBetween)
 void EffThunderApplyLight(void);        // FF3 0x00164818: while the lightning lights the room (0x3a6aa8), its light into light 1 and applied
 void EffectModelAlphaChangeDelete(int Id);          // FF3 0x0016e860
 void EffectTourouFreaDelete(int Id);                // FF3 0x0016ec70
@@ -1113,7 +1115,7 @@ void  EffectObjReleaseAll(void);                // FF3 0x00168130: EffectsReleas
 void  SetPartsDeform(EFFECT_CONT *ec);          // FF3 0x00168490: kinds 0x16 / 0x1f
 int   EffectObjPartsDeformBlurCheck(EFFECT_CONT *ec);   // FF3 0x00168770: non-zero: the deform waits for the blur pass
 void  SetHaze(EFFECT_CONT *ec);                 // FF3 0x0016b780: kind 0x1b
-float EffHazeLevel(int cnt);                    // FF3 0x0016bc00: a haze record's level from its cnt (1 .. 0 over 10 frames)
+float EffHazeLevel(float cnt);                  // FF3 0x0016bc00: a haze record's level from its cnt (1 .. 0 over 10 frames)
 void  SetRenzFlare(EFFECT_CONT *ec);            // FF3 0x0016c420: kind 8 (slot 8, FF2 SetRenzFlare)
 void  EffectWaterFlowExec(void);                // FF3 0x0016e5a8
 void  EffectModelAlphaChangeExec(void);         // FF3 0x0016e9c8

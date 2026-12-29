@@ -247,6 +247,7 @@ void B2dCtlSetItemHook2(B2D_ITEM *item, const B2D_ITEM_HOOK *hook); // item->hoo
 void     B2dCtlRewind(int handle);                      // every part back to its first key
 int      B2dCtlIsPlaying(int handle);                   // 1 while any part has a current key
 int      B2dPartStep(B2D_PART *part);
+void B2dPartAhead(B2D_PART *part);         // PC: its value ReiPan_StepAhead() of a frame past the one it is at
 int      B2dItemStep(B2D_ITEM *item, int frame);        // parts stepped
 int      B2dCtlDraw(int handle, int frame);             // steps + draws; parts still playing, -1 bad handle, -2 no sprite hook
 void     B2dPartInit(B2D_PART *part);

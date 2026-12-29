@@ -49,7 +49,12 @@
 #include "reipan/debug/reipan_assists.h"                // PC: ReiPan_AssistsFrame
 #include "reipan/debug/reipan_events.h"                 // PC: ReiPan_EventsFrame
 #include "reipan/debug/reipan_warp.h"                   // PC: ReiPan_WarpFrame
+#include "reipan/os/reipan_between.h"                   // PC: pictures between the ticks
+#include "reipan/os/reipan_rewind.h"                    // PC: ReiPan_RewindEnter
+#include "reipan/os/reipan_step.h"                      // PC: ReiPan_StepBeginWhole
+#include "main/gphase.h"                                // PC: GPhaseRunsFine
 #include "reipan/rendering/reipan_renderer.h"           // PC: ReiPan_RendererBeginFrame
+#include "reipan/replay/reipan_replay.h"                // PC: ReiPan_ReplayBeginTick / EndTick
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -68,11 +73,70 @@
 void GameSystemFrame(void)
 {
     // PC: the Debug menu's warp / snapshot and event browser work and the
-    // Assists menu's unlocks run between two frames.
+    // Assists menu's unlocks run between two frames. Around all of it, the
+    // replay tool's tick, off unless asked for (reipan_replay.h).
+    ReiPan_StepBeginWhole();
+    ReiPan_ReplayBeginTick();
     ReiPan_WarpFrame();
     ReiPan_EventsFrame();
     ReiPan_AssistsFrame();
     GetGPhaseCtrl()->Main();
+    FileLoadReplayBarrier();
+    ReiPan_ReplayEndTick();
+}
+
+// PC: not in FF3. One picture between two ticks: the last tick's drawing again,
+// from what it started with, with the pads as they are now. Everything it does
+// to the game is taken back (reipan_rewind.h). The player and the camera move by
+// the share first (IngameMainBetween); the rest is as the tick had it.
+
+static void GameSystemBetween(float share)
+{
+    const uint64_t since = ReiPan_TickTimeNow();
+
+    ReiPan_BetweenBeginPicture();
+    ReiPan_RendererBeginFrame();        // first: it hands the pads their events
+    {
+        ReiPan_TickTimeScope copying(REIPAN_TICK_REWIND);
+        ReiPan_RewindEnter();           // before the step: the loader goes by it
+    }
+    ReiPan_StepBeginPartial(share);
+    ReiPan_ReplayAgain();
+    PadBeginPartial();
+    SetDefaultGsRegs();
+    GPhaseDrawBetween();
+    SendPictureBetween(since);          // ends both
+}
+
+// PC: not in FF3. What the main loop runs: the next picture, which is a whole
+// tick, a partial step from the last one, or both when the display's time falls
+// between ticks after a new one is due. Returns whether a tick ran.
+
+int GameSystemPicture(void)
+{
+    if (!ReiPan_BetweenOn() || !ReiPan_BetweenMarked() || !GPhaseRunsFine())
+    {
+        ReiPan_BetweenBeginTick(0, 1);
+        GameSystemFrame();
+        return 1;
+    }
+
+    const ReiPan_StepPicture picture = ReiPan_StepPlan(ReiPan_BetweenNext(GetTickLength()), GetTickLength(), 1);
+    ReiPan_BetweenPlanned(picture.whole, picture.share != 0.0f);
+    if (picture.whole)
+    {
+        ReiPan_BetweenBeginTick(1, picture.share == 0.0f);
+        if (picture.share != 0.0f)
+        {
+            ReiPan_RendererDropFrame();
+        }
+        GameSystemFrame();
+    }
+    if (picture.share != 0.0f && ReiPan_BetweenMarked() && GPhaseRunsFine())
+    {
+        GameSystemBetween(picture.share);
+    }
+    return picture.whole;
 }
 
 // ──────────────────────────────────────────────────────────────────────

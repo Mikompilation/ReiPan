@@ -365,6 +365,22 @@ public:
     /* 0x20 */ float  blend_frame;              // frames blended so far
     /* 0x24 */ int    blend;                    // != 0 while blending (PlayMotion: blend frames != 0)
     /* 0x28 */ int    blend_num;                // blend frames (read as a short)
+
+    // PC: what the last update posed, before it stepped on. A picture between
+    // two ticks goes on from there: the step may already have ended the blend
+    // or the motion. set: the motion was started or placed since.
+    float  posed_frame;
+    float  posed_step;                          // how far it went on
+    float  posed_blend_frame;
+    int    posed_blend;
+    int    set;
+
+    // PC: the last update's step ended a blend, whose yaw has gone to the
+    // owner, but not into a picture yet.
+    int  BlendJustEnded() const { return set == 0 && posed_blend != 0 && blend == 0; }
+
+private:
+    void PoseBetween(float *matrix);
 };
 
 // RTTI BmdMotion : BoneMotion (vtable 0x342270; FF3 operator new(0x50)):
@@ -437,6 +453,8 @@ public:
     // FF3 0x00212c40: one step while playing (Pose, Step; Stop at the end when
     // stop_end). 1 when it reached the end.
     int  Update();
+    // PC: Pose part of a step on from the last update's (a picture between two ticks)
+    void UpdateBetween();
 
     /* 0x10 */ int playing;
     /* 0x14 */ int loop;                        // at the end: back to the start (else hold the last frame)
@@ -444,6 +462,11 @@ public:
     /* 0x1c */ int hold;                        // != 0: frame frozen, never ends (MotionModelManager::SetShapeLoop)
     /* 0x20 */ int stop_end;                    // != 0: Stop at the end
     /* 0x24 */ int no;                          // the shape / cloth motion
+
+    // PC: as BoneMotion's
+    float  posed_frame;
+    float  posed_step;
+    int    set;
 };
 
 // RTTI ShpMotion : VertexMotion (vtable 0x342368; FF3 operator new(0x38)):
@@ -537,6 +560,7 @@ public:
     // FF3 0x002156c8: one solver step; collide != 0: the jump / turn checks
     // and the collision registry (0 while settling).
     void Calc(int collide);
+    bool Rests() const;                         // PC
     void CalcWind();                            // FF3 0x002bdd90 (out-of-line inline)
     void CalcLink();                            // FF3 0x002bdba0 (out-of-line inline)
     void WriteVertex();                         // FF3 0x002161d8: the points into the mesh

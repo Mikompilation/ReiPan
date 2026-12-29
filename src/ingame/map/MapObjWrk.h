@@ -50,6 +50,7 @@ int          MapObjPutCheck(void *out, int area, const char *name); // FF3 0x001
 float       *MapObjGetMatrix(int area, const char *name);           // FF3 0x001f8cd8: the object's world matrix, nullptr
 int          MapObjGetNoByPut(MAP_PUT *put);                        // FF3 0x001f8d68: a furniture's number, -1
 void         MapObjMain(void);                                      // FF3 0x001f8db8: MapFrameUpdate
+MAP_OBJ_WRK *MapObjWrkAt(int i);        // PC: the work i, nullptr: none there (the motion log)
 void         MapObjSetAction(FURN_SAVE_ROW *row);                   // FF3 0x001f8e68: SET_OBJ_ACTIONTYPE
 void         MapObjSetActionRoom(int room);                         // FF3 0x001f8f48
 MAP_OBJ_WRK *MapObjFindWrkByRow(FURN_SAVE_ROW *row);                // FF3 0x001f9080: nullptr if no work shows it

@@ -28,6 +28,7 @@
 #include "ingame/ingame_wrk.h"          // ingame_wrk.plyr_wrk
 #include "ingame/plyr/player.h"         // PLYR_WRK
 #include "reipan/os/reipan_rand.h"      // ReiPan_Rand, REIPAN_RAND_MAXF
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "system/eeiop/cd_file_dat.h"   // BUTTERFLY_MDL_PK4, BUTTERFLY_MOT_PK4
 
 // ──────────────────────────────────────────────────────────────────────
@@ -164,6 +165,59 @@ static void EffectButterflyMakeMatrix(GameMotionModel *mdl, float *pos, float *r
         mdl->mot->PlayMotion((int)(ButterflyRand() + 0.5f), 0, 0.0f, 1.0f);
 
     mdl->SetWorldMatrix(m);
+    // PC: a picture between two ticks does the tick's step of the wingbeat above,
+    // then its own part of one (as MapPutDraw)
+    if (ReiPan_StepIsPartial() && mdl->mot != nullptr && mdl->mot->MovesBetween())
+    {
+        ReiPan_StepMoveBegin();
+        mdl->SetWorldMatrix(m);
+        ReiPan_StepMoveEnd();
+    }
+}
+
+// PC: not in FF3. k of a frame on from the last update, for a butterfly is drawn
+// before it is moved: the turn and the move its next update makes with the
+// velocity it has, and the fade. No dice.
+
+static void EffectButterflyBetween(BUTTERFLY_DISP *bfly, float k)
+{
+    sceVu0FMATRIX m;
+    sceVu0FVECTOR rot, step;
+    float left;
+    int   i;
+
+    sceVu0CopyVector(rot, bfly->Rot);
+    GetTrgtRotType2(bfly->OldPosition, bfly->Position, rot, 2);
+    for (i = 0; i < 3; i++)
+        rot[i] = NormalizeAngle(rot[i]);
+    rot[3] = 0.0f;
+
+    if (bfly->MoveType == 0)
+    {
+        sceVu0UnitMatrix(m);
+        sceVu0RotMatrix(m, m, rot);
+        sceVu0ApplyMatrix(step, m, bfly->Velocity);
+
+        left = (float)bfly->LifeTime + 1.0f - k;
+        if (bfly->LifeTime < 450 && left >= 418.0f)
+            bfly->AlphaRate = (450.0f - left) * 0.03125f;
+        else if (left <= 32.0f)
+            bfly->AlphaRate = left * 0.03125f;
+    }
+    else
+    {
+        sceVu0CopyVector(step, bfly->Velocity);
+        if (bfly->Count > 0 && bfly->OutTime != 0)
+            bfly->AlphaRate = fmaxf(1.0f - ((float)bfly->Count - 1.0f + k) / (float)bfly->OutTime, 0.0f);
+        else if (bfly->Count > 0 && bfly->InTime != 0)
+            bfly->AlphaRate = fminf(((float)bfly->Count - 1.0f + k) / (float)bfly->InTime, 1.0f);
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        bfly->Position[i] += step[i] * k;
+        bfly->Rot[i] += NormalizeAngle(rot[i] - NormalizeAngle(bfly->Rot[i])) * k;
+    }
 }
 
 // The model at alpha (FF2 EffectDrawButterflyOne; the light is not read).
@@ -229,6 +283,8 @@ void EffectButterflyMain(void)
 
         bfly = (BUTTERFLY_DISP *)SingleLinkListCellBodyPtr(cell);
 
+        if (ReiPan_StepAhead() != 0.0f)         // PC
+            EffectButterflyBetween(bfly, ReiPan_StepAhead());
         EffectButterflyMakeMatrix(bfly->mdl, bfly->Position, bfly->Rot);
         EffectGetButterflyPosition(pos, bfly);
 
@@ -847,6 +903,15 @@ void EffectButterflyParticleMain(void)
         part = (BUTTERFLY_PARTICLE *)SingleLinkListCellBodyPtr(cell);
         next = cell->pNext;
 
+        if (ReiPan_StepAhead() != 0.0f)         // PC: drawn before it moves
+        {
+            const float k = ReiPan_StepAhead();
+
+            for (int i = 0; i < 3; i++)
+                part->Position[i] += part->Velocity[i] * k;
+            if (part->LifeTime < 30)
+                part->AlphaRate = fmaxf((part->AlphaScale * ((float)part->LifeTime - k)) / 30.0f, 0.0f);
+        }
         ButterflyParticleOneDraw(rot_x, rot_y, part);
         if (ButterflyParticleUpdate(part) == 0)
             SingleLinkListRemove(&ButterFlyParticleCtrl.ParticleList, cell);

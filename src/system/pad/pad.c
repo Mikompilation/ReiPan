@@ -547,3 +547,48 @@ int PadIsStable(int pad)
         return 1;
     return scePadGetState(pad_wrk[pad].port, pad_wrk[pad].slot) == PAD_STATE_FINDCTP1;
 }
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. The pads for a partial step (reipan_step.h), which runs the
+// movement of the tick to come by a part. They read as that tick's would, with
+// the sticks as they are now, and buttons as the last tick left them: what is
+// down is held a frame longer, and nothing is a press, a repeat or let go. A
+// button is a decision, and those are made in whole ticks. PadEndPartial puts
+// everything back, rumble requests too.
+
+static PAD_WRK pad_partial_save[2];
+
+void PadBeginPartial(void)
+{
+    u_char rdata[32];
+    int    i;
+
+    memcpy(pad_partial_save, pad_wrk, sizeof(pad_wrk));
+    for (PAD_WRK *pw = pad_wrk; pw < &pad_wrk[2]; pw++)
+    {
+        pw->old = pw->held;
+        pw->trg = 0;
+        pw->rpt = 0;
+        for (i = 0; i < 16; i++)
+        {
+            pw->cnt_bak[i] = pw->cnt[i];
+            if (pw->cnt[i] != 0)
+                pw->cnt[i]++;
+        }
+
+        // Asked for even when the sticks are not wanted: it sees the presses.
+        memset(rdata, 0xff, sizeof(rdata));
+        if (ReiPan_PadReadPartial(pw->port, rdata) != 0 && pw->step == PAD_STEP_READY && pw->id == 0x79)
+        {
+            for (i = 0; i < 4; i++)
+                pw->analog[i] = rdata[4 + i];
+        }
+        if (pw->step == PAD_STEP_READY && pw->id == 0x79)
+            SetAnlgInfo(pw);
+    }
+}
+
+void PadEndPartial(void)
+{
+    memcpy(pad_wrk, pad_partial_save, sizeof(pad_wrk));
+}

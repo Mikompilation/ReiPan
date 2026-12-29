@@ -3,6 +3,7 @@
 // FF3 decompilation and, for the draws (whose hook arguments run onto the
 // stack), the disassembly.
 
+#include <math.h>                       // PC: sinf, cosf
 #include <stdio.h>                      // printf
 #include <stdlib.h>                     // abs
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "common/reipan_stub.h"
 #include "system/b2d/B2dCtl.h"
 #include "system/b2d/B2dSpr.h"          // B2dSin, B2dRotatePoints
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "reipan/io/reipan_menu_mouse.h" // PC: ReiPan_MenuMouseNoteItem
 
 B2D_ENTRY b2d_entry[B2D_ENTRY_MAX];     // 0x373f40
@@ -556,7 +558,70 @@ static int B2dPartLerpRgba(B2D_PART *part, int num, int den)
 // the key's ease gives num / den: 1 linear, 2 hold, 3 / 4 a quarter sine
 // in / out (0x1000 = 1.0). FF3 0x00101470.
 
+static int B2dPartStepTick(B2D_PART *part);
+
+// PC: in a picture between two ticks the tick's step, then the key's ease a part
+// of a frame on. Nothing steps from that: it is all taken back.
 int B2dPartStep(B2D_PART *part)
+{
+    int ret = B2dPartStepTick(part);
+
+    if (ReiPan_StepAhead() != 0.0f)
+        B2dPartAhead(part);
+    return ret;
+}
+
+// The same eases, at a frame that is not a whole number.
+void B2dPartAhead(B2D_PART *part)
+{
+    const B2D_KEY *key  = part->cur;
+    if (key == nullptr)
+        return;
+
+    const float    t    = ((float)part->frames + ReiPan_StepAhead()) / (float)(key->frames != 0 ? key->frames : 1);
+    float          rate;
+
+    if (part->frames + 1 > key->frames)
+        return;
+    switch (key->flags & B2D_KEY_EASE_MASK)
+    {
+    case 1:
+        rate = t;
+        break;
+    case 3:
+        rate = 1.0f - cosf(t * 1.5707964f);
+        break;
+    case 4:
+        rate = sinf(t * 1.5707964f);
+        break;
+    default:
+        return;
+    }
+
+    switch (part->type)
+    {
+    case 0:
+        part->value = part->start + (int)((float)(key->value - part->start) * rate);
+        break;
+    case 1:
+    {
+        float from, to;
+
+        memcpy(&from, &part->start, sizeof(from));
+        memcpy(&to, &key->value, sizeof(to));
+        from += (to - from) * rate;
+        memcpy(&part->value, &from, sizeof(from));
+        break;
+    }
+    case 3:
+        B2dPartLerpRgba(part, (int)(rate * 4096.0f), 4096);
+        break;
+    default:
+        break;
+    }
+}
+
+static int B2dPartStepTick(B2D_PART *part)
 {
     B2D_KEY *key = part->cur;
     int      num = 0;

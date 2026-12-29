@@ -612,6 +612,19 @@ GRA3DLIGHTDATA *MapLightDualProc(void)
     return &map_light_dual[2];
 }
 
+// PC: not in FF3. The same blend for a picture part of a tick after the last
+// one: the time that tick drew, and that much of a step on.
+void MapLightDualBetween(float part)
+{
+    const float t = map_light_dual_t;
+
+    if (t <= 0.0f || map_light_dual_max < t)
+        return;
+    map_light_dual_t = t - MAP_LIGHT_DUAL_STEP * (1.0f - part);
+    MapLightDualProc();
+    map_light_dual_t = t;
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // What a light is worth at pos: the length of its diffuse colour within
 // fMinRange, fMaxRange / distance within twice fMaxRange, else 0 (FF2

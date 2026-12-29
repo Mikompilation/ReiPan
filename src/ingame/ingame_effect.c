@@ -42,6 +42,7 @@
 #include "reipan/os/reipan_rand.h"              // ReiPan_Rand, REIPAN_RAND_MAXF
 #include "sdk/libgraph.h"                       // SCE_GS_*
 #include "system/eeiop/cd_file_dat.h"           // FOOT_44_0_SUIMEN_BD_BD
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include <libvu0.h>
 #include <stdint.h>                             // intptr_t
 
@@ -195,14 +196,14 @@ void IgEffectHandLightFlareCtrl(void)
     {
         if (HandLightFlareLevel <= 0.0f)
             return;
-        level = HandLightFlareLevel - 0.125f;
+        level = HandLightFlareLevel - 0.125f * ReiPan_StepMove();
         HandLightFlareLevel = (level < 0.0f) ? 0.0f : level;
     }
     else
     {
         if (1.0f <= HandLightFlareLevel)
             return;
-        level = HandLightFlareLevel + 0.125f;
+        level = HandLightFlareLevel + 0.125f * ReiPan_StepMove();
         HandLightFlareLevel = (1.0f < level) ? 1.0f : level;
     }
 }

@@ -20,6 +20,7 @@
 #include "ingame/plyr/plyr_gauge.h"     // PlyrGaugeGetRate
 #include "ingame/sound/snd_ctrl.h"      // SndSePlay
 #include "reipan/os/reipan_rand.h"      // PC: ReiPan_Rand
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "graphics/graph2d/message.h"   // MsgReset, MsgPrintPage, MsgPage*, SetCurColorRGB
 #include "graphics/graph2d/tim2.h"      // Tim2PackSend
 #include "graphics/motion/anicode.h"    // PadStickDpad*, type callbacks, hook helpers
@@ -1721,6 +1722,24 @@ void LayoutAnimMain(void)
             anim->state = 4;
             break;
         }
+    }
+}
+
+// PC: not in FF3. LayoutAnimMain's part of a picture between two ticks: a slot
+// whose alpha is an item's, by where that item's key has it then.
+void LayoutAnimBetween(void)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        LAYOUT_ANIM *anim = LayoutAnimGetSlot(i);
+
+        if (anim->handle == -1 || anim->item == nullptr || (anim->state != 2 && anim->state != 3))
+            continue;
+
+        B2D_PART part = anim->item->part[B2D_PART_ALPHA];
+
+        B2dPartAhead(&part);
+        B2dCtlSetAlpha(anim->handle, part.value * anim->alpha_scale / 128);
     }
 }
 

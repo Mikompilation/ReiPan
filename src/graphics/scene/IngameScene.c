@@ -21,6 +21,7 @@
 #include "ingame/ingame_wrk.h"          // ingame_wrk
 #include "ingame/map/MapLoad.h"         // MapLoadWaitMain, MapLoadCheckLoadNow, MapLoadSetDrawFlg*, MapLoadGetRoomNoNow
 #include "ingame/map/MapObjWrk.h"       // MapObjUpdate
+#include "graphics/motion_model_manager.h"  // PC: MotionModelManager::PoseAt
 #include "ingame/movie_room_menu/prg/movie_projecter.h" // MovieReq*
 #include "ingame/plyr/plyr_sub.h"       // PlyrCostumeMdlConv
 #include "ingame/story_door.h"          // MapAreaSideGet, MapAreaSideSet
@@ -196,6 +197,13 @@ void SceneModel::SetFrame(float frame)
         mot->SetFrame(frame);           // FF3: vtable +0x28
 }
 
+// PC: not in FF3.
+void SceneModel::PoseAt(float frame)
+{
+    if (mot != nullptr)
+        static_cast<MotionModelManager *>(mot)->PoseAt(&matrix[0][0], frame);
+}
+
 /* ---- phase 89 Story_Scene_Main ------------------------------------------ */
 
 static int         story_scene_main_step;   // sbss gp+0x458: 1 stream, 2 play, 3 map back
@@ -255,6 +263,7 @@ int one_Story_Scene_Main(void)
             return 0;
         if (ScenePlayIsEnd() == 0)
             return 0;
+        IngameBetweenDrop();            // PC: the scene is over
         ScenePlayEnd();
         SceneEffectEnd();
         eff_wrk._18 = 1;

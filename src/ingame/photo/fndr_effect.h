@@ -66,6 +66,7 @@ void PhotoWrk180SetBit2(PHOTO_WRK_180 *w, int on);      // FF3 0x001c1c00
 void PhotoWrk180SetBit4(PHOTO_WRK_180 *w, int on);      // FF3 0x001c1c40 (0x23d178)
 void PhotoWrk180SetBit5(PHOTO_WRK_180 *w, int on);      // FF3 0x001c1c60
 void PhotoWrk180Main(PHOTO_WRK_180 *w);                 // FF3 0x001c1c80 (camera up)
+void PhotoWrk180Between(PHOTO_WRK_180 *w, float k);     // PC: part of a frame on
 void PhotoWrk180Draw(float x, float y, PHOTO_WRK_180 *w, int alpha, int real);   // FF3 0x001c1e60: at the finder point; alpha 0..100
 
 // ──────────────────────────────────────────────────────────────────────
@@ -89,6 +90,7 @@ struct PHOTO_WRK_1E8                    /* 0x38 */
     int GetNumSub();                        // FF3 0x001c25f0 (PhotoWrk1e8GetNumSub)
     void  Add(float dist_rate, float rad_rate, float step_rate, float k, int speed);    // FF3 0x001c25f8 (PhotoWrk1e8Add)
     void Drain(u_char chr);                 // FF3 0x001c26b8 (PhotoWrk1e8Drain)
+    void Between(float k);                  // PC: part of a frame on (PHOTO_MODE_WRK::Between)
     void Main(int max);                     // FF3 0x001c2748 (PhotoWrk1e8Main)
     float DistRate(float dist, u_char chr, u_char lv);          // FF3 0x001c2b38 (PhotoWrk1e8DistRate)
     float RadiusRate(float rad, u_char chr, u_char lv);         // FF3 0x001c2be0 (PhotoWrk1e8RadiusRate)
@@ -190,6 +192,7 @@ static_assert(offsetof(PHOTO_WRK_288, corner_b) == 0x135, "PHOTO_WRK_288.corner_
 
 void PhotoWrk288Init(PHOTO_WRK_288 *w);                 // FF3 0x001c1418
 void PhotoWrk288Main(PHOTO_WRK_288 *w);                 // FF3 0x001c1490 (camera up)
+void PhotoWrk288Between(PHOTO_WRK_288 *w, float k);     // PC: part of a frame on
 void PhotoWrk288Draw(float x, float y, PHOTO_WRK_288 *w, int alpha, int real);   // FF3 0x001c1500; alpha 0..0x80
 void PhotoWrk288Req(PHOTO_WRK_288 *w, int num, int delay);  // FF3 0x001c1a08 (0x23c028)
 

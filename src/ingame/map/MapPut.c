@@ -27,6 +27,7 @@
 #include "ingame/map/MapObjWrk.h"       // MAP_OBJ_MDL, MapObjGetNoByPut
 #include "ingame/movie_room_menu/prg/movie_projecter.h"    // IsMoviePhase
 #include "reipan/gameplay/reipan_ots_geometry.h"   // PC: the camera collision's scenery
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 static MAP_PUT       map_put_list[MAP_PUT_MAX];  // bss 0x389260
 static sceVu0FVECTOR map_put_ambient;   // bss 0x38e6c0: the ambient MapPutLightPush saved
@@ -702,6 +703,14 @@ void MapPutDraw(u_int flags)
             if (put->drawn == 0)
             {
                 put->mdl->SetMatrix(&put->mat[0][0]);
+                // PC: a picture between two ticks does the tick's step above,
+                // then the part of one: what swings or plays a motion.
+                if (ReiPan_StepIsPartial() && put->mdl->mot->MovesBetween())
+                {
+                    ReiPan_StepMoveBegin();
+                    put->mdl->SetMatrix(&put->mat[0][0]);
+                    ReiPan_StepMoveEnd();
+                }
                 put->drawn = 1;
             }
             if (put->visible == 0)

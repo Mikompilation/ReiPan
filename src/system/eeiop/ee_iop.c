@@ -39,6 +39,8 @@
 #include "system/eeiop/fileload.h"      // FileLoadGetNeedSize / FileLoadInit
 #include "system/eeiop/snd.h"           // sndGetNeedSize / SndInit / SndMain
 
+#include "reipan/replay/reipan_replay.h" // PC: ReiPan_ReplayValue
+
 // The HIL file is an index over the DIL image: this header, then one
 // HIL_ONE_FORMAT per IRX module (ee_iopInit reads num at +0x0, dil_size at
 // +0x4 and the first record's offset at +0x18).
@@ -275,6 +277,17 @@ void ee_iopMain(void)
     WaitMainRpc();
 
     iop_ret = *(IOP_RET_STATUS *)iop_ret_buffer;
+
+    // PC: how far the sound threads had got is not the game's to decide.
+    ReiPan_ReplayValue(REIPAN_REPLAY_IOP, &iop_ret, sizeof(iop_ret));
+    if (ReiPan_ReplayPlaying())
+    {
+        // The game is following the recorded sound threads, so the live ones,
+        // which are somewhere else, must not get its commands: one told to
+        // reuse a stream it has not finished with stops for good (MioPan). A
+        // playback is silent.
+        iopCommandFrameInit();
+    }
 
     iopCommandRegister(IOP_COM_END, nullptr, 0);
 

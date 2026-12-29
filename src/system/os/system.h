@@ -96,6 +96,8 @@ void  SystemSetVCallback(void);
 void  WaitVBlank(void);
 void  SetVBlankWaitNum(int num);
 void  SendDMAMain(void);
+void  SendPictureBetween(uint64_t since);  // PC: not in FF3
+uint64_t GetTickLength(void);           // PC: not in FF3
 
 // ──────────────────────────────────────────────────────────────────────
 // Bring-up

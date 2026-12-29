@@ -88,6 +88,8 @@ extern u_short sce_pad[16];                 // data 0x35b640: button bit per cou
 
 void    PadOpenAll(void);                   // scePadInit, clear and open both pads
 void    PadReadAll(void);                   // per frame, interrupts off
+void    PadBeginPartial(void);              // PC: not in FF3, around a partial step
+void    PadEndPartial(void);                // PC
 int     PadIsPressMode(int pad);            // scePadInfoPressMode(...) == 1
 int     PadIsStable(int pad);               // libpad state 6 (stable) or 2 (FindCTP1)
 u_short PadGetSceButton(int i);             // sce_pad[i]

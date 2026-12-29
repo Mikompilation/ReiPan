@@ -1,5 +1,7 @@
 #include "reipan_memory.h"
 
+#include "os/reipan_rewind.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,9 @@
 static unsigned char *ps2_fallback_ram;
 static unsigned char  ps2_scratchpad[REIPAN_SCRATCHPAD_SIZE];
 static int            ps2_memory_initialized;
+
+[[maybe_unused]] static const int ps2_scratchpad_added =
+    ReiPan_RewindAdd(ps2_scratchpad, sizeof(ps2_scratchpad));
 
 static uintptr_t ReiPan_SanitizePs2Address(uintptr_t address)
 {
@@ -49,13 +54,12 @@ void ReiPan_InitPs2Memory(void)
     // like PS2 addresses and get translated twice.
     if (ps2_memory_initialized == 0)
     {
-        unsigned char *reject[8];
+        const unsigned char *reject[8];
         int            rejected = 0;
-        int            i;
 
         for (;;)
         {
-            ps2_fallback_ram = (unsigned char *)calloc(1, REIPAN_PS2_RAM_SIZE);
+            ps2_fallback_ram = (unsigned char *)ReiPan_RewindAlloc(REIPAN_PS2_RAM_SIZE);
 
             if (ps2_fallback_ram == 0 ||
                 ReiPan_BlockOverlapsPs2Window(ps2_fallback_ram) == 0)
@@ -64,7 +68,7 @@ void ReiPan_InitPs2Memory(void)
             }
 
             // Landed on top of the PS2 window; hold it aside and retry so the
-            // allocator hands us a different region, then release the rejects.
+            // allocator hands us a different region.
             if (rejected >= (int)(sizeof(reject) / sizeof(reject[0])))
             {
                 printf("ReiPan PS2 RAM: could not place block outside "
@@ -75,10 +79,7 @@ void ReiPan_InitPs2Memory(void)
             reject[rejected++] = ps2_fallback_ram;
         }
 
-        for (i = 0; i < rejected; i++)
-        {
-            free(reject[i]);
-        }
+        (void)reject;   /* never written, so they cost addresses and no memory */
 
         if (ps2_fallback_ram == 0)
         {

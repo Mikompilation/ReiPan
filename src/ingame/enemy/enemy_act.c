@@ -2617,7 +2617,10 @@ void EJobM06(ENEALG_WRK *alg)
     // saturates step / 0 to the largest float, IEEE makes it infinite and the
     // height NaN for good.
     if (ene->pos[1] != node[1] && (ene->flags2 & 8) == 0 && dist > 0.0f)
+    {
+        EneGlideSet(ene, 0.0f, -((step / dist) * (ene->pos[1] - node[1])), 0.0f);   // PC
         ene->pos[1] = ene->pos[1] - (step / dist) * (ene->pos[1] - node[1]);
+    }
     UnitGetTrgtRot(ene->pos, node, ene->rot_trgt, 2);
 
     // callcheck: fptodp, fabs, dpcmp (the compare is done in double)
@@ -2789,6 +2792,7 @@ void EJobM0B(ENEALG_WRK *alg)
         UnitGetTrgtRot(ene->pos, goal, rot, 2);
         RotVectorZXY(v, v, rot);
         sceVu0AddVector(ene->pos, ene->pos, v);
+        EneGlideSet(ene, v[0], v[1], v[2]);                 // PC
     }
     else
     {
@@ -2872,6 +2876,7 @@ void EJobM0C(ENEALG_WRK *alg)
     ene->_370[1] = v[1];
     sceVu0ScaleVector(v, ene->_370, 0.1f);
     sceVu0AddVector(ene->pos, ene->pos, v);
+    EneGlideSet(ene, v[0], v[1], v[2]);                     // PC
     EaNext(alg);
 }
 
@@ -3738,7 +3743,10 @@ void EJobB24(ENEALG_WRK *alg)
     step = GetLength2D(step, mdl->GetRootMove(2, ene->mot_attr));
     // PC: not at the goal itself (dist 0; see the route step above).
     if (ene->pos[1] != goal[1] && (ene->flags2 & 8) == 0 && dist > 0.0f)
+    {
+        EneGlideSet(ene, 0.0f, -((step / dist) * (ene->pos[1] - goal[1])), 0.0f);   // PC
         ene->pos[1] -= (step / dist) * (ene->pos[1] - goal[1]);
+    }
     UnitGetTrgtRot(ene->pos, goal, ene->rot_trgt, 2);
     // callcheck: fptodp, fabs, dpcmp (the compare is done in double)
     if (7.0 <= fabs((double)(dist - step)))

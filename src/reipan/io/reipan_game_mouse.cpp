@@ -12,7 +12,9 @@
 #include "reipan_input.h"
 #include "reipan_menu_mouse.h"
 #include "../os/reipan_host.h"
+#include "../os/reipan_step.h"
 #include "../reipan_ui/reipan_ui.h"
+#include "../replay/reipan_replay.h"
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_mouse.h>
@@ -142,6 +144,14 @@ int PlayMayTake(int free_pointer)
     return free_pointer && ReiPan_MenuMouseClaimed() == 0 && g_focused;
 }
 
+/* The capture follows what play asked for last frame, and lets go the moment
+ * anything else wants the pointer -- the overlay's bar included, which F1 shows
+ * and hides. */
+int WantCapture(int available)
+{
+    return g_look_requested && g_set.look && available && !ReiPanUi::MainMenuBarVisible();
+}
+
 struct CaptureRequest
 {
     SDL_WindowID id;
@@ -265,11 +275,7 @@ void ReiPan_GameMousePoll(void)
     const int free_pointer = ReiPan_InputMenuPointerFree();
     g_available = PlayMayTake(free_pointer);
 
-    /* The capture follows what play asked for last frame, and lets go the
-     * moment anything else wants the pointer -- the overlay's bar included,
-     * which F1 shows and hides. */
-    SetCapture(g_look_requested && g_set.look && g_available &&
-               !ReiPanUi::MainMenuBarVisible());
+    SetCapture(WantCapture(g_available));
     g_look_requested = 0;
 
     for (int i = 0; i < REIPAN_MOUSE_SRC_COUNT; i++)
@@ -326,20 +332,36 @@ void ReiPan_GameMousePoll(void)
 
 void ReiPan_GameMouseRequestLook(void)
 {
-    g_look_requested = 1;
+    if (!ReiPan_StepIsPartial())
+    {
+        g_look_requested = 1;
+    }
 }
 
 int ReiPan_GameMouseLook(float *yaw, float *pitch)
 {
+    /* Both are 0 while the pointer is not captured. */
+    float look[2] = {g_look_x, g_look_y};
+    if (ReiPan_StepIsPartial())
+    {
+        /* The travel so far of what the next poll hands over. */
+        EnsureSettings();
+        const bool  on = g_captured && WantCapture(PlayMayTake(ReiPan_InputMenuPointerFree()));
+        const float scale = on ? kRadPerPixel * g_set.sensitivity : 0.0f;
+        look[0] = g_move_x * scale;
+        look[1] = -g_move_y * scale;
+    }
+    ReiPan_ReplayLook(REIPAN_REPLAY_MOUSE_LOOK, look);
+
     if (yaw != nullptr)
     {
-        *yaw = g_look_x;
+        *yaw = look[0];
     }
     if (pitch != nullptr)
     {
-        *pitch = g_look_y;
+        *pitch = look[1];
     }
-    return g_captured && (g_look_x != 0.0f || g_look_y != 0.0f);
+    return look[0] != 0.0f || look[1] != 0.0f;
 }
 
 int ReiPan_GameMouseAvailable(void)
@@ -350,6 +372,10 @@ int ReiPan_GameMouseAvailable(void)
 int ReiPan_GameMouseButtonDown(int button)
 {
     const int src = SourceOfButton((Uint8)button);
+    if (src != REIPAN_MOUSE_SRC_NONE && ReiPan_StepIsPartial())
+    {
+        return g_available && g_down[src];
+    }
     return src != REIPAN_MOUSE_SRC_NONE && (g_held[src] || g_pressed[src]);
 }
 

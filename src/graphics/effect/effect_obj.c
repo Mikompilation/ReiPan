@@ -59,11 +59,12 @@
 #include "ingame/plyr/plyr_sub.h"       // PlyrGetJointPos
 #include "ingame/menu/anim_2d.h"        // LangTexSend
 #include "reipan/os/reipan_rand.h"      // ReiPan_Rand, REIPAN_RAND_MAXF
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "common/cpp_heap.h"            // operator_new, operator_delete
 #include "graphics/graph3d/g3dLight.h"  // G3DLIGHT, g3dutilSetLightDefault
 #include "main/gphase.h"                // GetGPhaseCtrl
-#include "reipan/rendering/reipan_graph3d.h" // PC: ReiPan_Graph3dDrawEffectQuad / BeginWorldAnchor
-#include "reipan/rendering/reipan_renderer.h" // PC: ReiPan_RendererGetViewBounds, EndAnchor
+#include "reipan/rendering/reipan_graph3d.h" // PC: ReiPan_Graph3dDrawEffectQuad
+#include "reipan/rendering/reipan_renderer.h" // PC: ReiPan_RendererGetViewBounds
 #include "system/os/system.h"           // GetSysWrk, GetPALMode
 #include "ingame/camera/map_camera.h"   // MapCamGetEventCameraFlg
 #include "ingame/map/MapLoad.h"         // MapLoadGetBuffID, MapLoadGetOffsetVector, MapLoadGetCurRoomAddr, MapLoadGetRoomData
@@ -403,6 +404,13 @@ static void EffSetAddDrawEnv(void)
 
 // rand() / RAND_MAX as the ROM writes it (2147483520.0f, rdata 0x36e100).
 // callcheck: rand (PC: ReiPan_Rand, the ROM's 31-bit range)
+// PC: how far a picture between two ticks is ahead, for what stops with the
+// effects (reipan_step.h); 0 in a tick.
+static inline float EffAhead(void)
+{
+    return (eff_wrk.stop_flg == 0) ? ReiPan_StepAhead() : 0.0f;
+}
+
 static inline float EffRand01(void)
 {
     return (float)ReiPan_Rand() / REIPAN_RAND_MAXF;
@@ -501,6 +509,18 @@ float CandleFlameScaleHGet(int type, int frame)
     if (type == 0)
         return CandleFlameScaleData[frame][1];
     return CandleFlameScaleData2[frame][1];
+}
+
+// PC: a flame's scale (axis 0 W, 1 H) k of a frame after 'frame', on the line to
+// its table's next row; the row itself at k = 0.
+
+static float CandleFlameScaleAt(int type, int axis, int frame, int loop, float k)
+{
+    const int   next = (frame + 1) % loop;
+    const float a = axis == 0 ? CandleFlameScaleWGet(type, frame) : CandleFlameScaleHGet(type, frame);
+    const float b = axis == 0 ? CandleFlameScaleWGet(type, next) : CandleFlameScaleHGet(type, next);
+
+    return (k == 0.0f) ? a : a + (b - a) * k;
 }
 
 // A candle flame (kind 0x14) whose position lies within sqrt(800) of pos
@@ -1131,9 +1151,11 @@ void EffCandleFlameOneDraw(float scale, float *pos, int R, int G, int B, int Alp
     Get2PosRot(cam_pos, pCam->vTarget, &rot_x, &rot_y);
 
     sceVu0UnitMatrix(m);                // built inline (vf0 rotations)
-    m[0][0] = CandleFlameScaleData[cnt][0] * scale;
-    m[2][2] = CandleFlameScaleData[cnt][0] * scale;
-    m[1][1] = -CandleFlameScaleData[cnt][1] * scale;
+    const float flame_w = CandleFlameScaleAt(0, 0, cnt, 150, ReiPan_StepAhead());   // PC: between rows
+    const float flame_h = CandleFlameScaleAt(0, 1, cnt, 150, ReiPan_StepAhead());
+    m[0][0] = flame_w * scale;
+    m[2][2] = flame_w * scale;
+    m[1][1] = -flame_h * scale;
     sceVu0RotMatrixY(m, m, NormalizeAngle(rot_y));
     memcpy(wlm, m, sizeof(wlm));
     wlm[3][0] += pos[0];                // vadd.xyz
@@ -1206,6 +1228,7 @@ void SubCandleFlameDraw(EFFECT_CONT *ec)
     int type, loop, back;
     int mono;
     int i, j;
+    const float ahead = EffAhead();     // PC
 
     blue = (int)ec->max;
     sw = ec->fw[0];
@@ -1251,7 +1274,7 @@ void SubCandleFlameDraw(EFFECT_CONT *ec)
     switch (ec->flow)
     {
     case 1:
-        sn = Vu0Sinf(((float)ec->cnt / 6.0f) * 1.5707964f);       // rdata 0x36e1b8 / 0x36e1c4
+        sn = Vu0Sinf((((float)ec->cnt + ahead) / 6.0f) * 1.5707964f);       // rdata 0x36e1b8 / 0x36e1c4
         ScaleW[0] = sn * -0.10000002f + 1.0f;                       // rdata 0x36e1c8
         hs = sn * 9.0f + 1.0f;                                      // rdata 0x36e1cc
         ScaleH[0] = (GetRandValF(0.79999995f) + 0.25f) * hs;        // rdata 0x36e1bc / 0x36e1c0
@@ -1265,7 +1288,7 @@ void SubCandleFlameDraw(EFFECT_CONT *ec)
         ScaleH[1] = (GetRandValF(0.79999995f) + 0.25f) * 10.0f;
         break;
     case 3:
-        sn = Vu0Sinf((float)ec->cnt * 0.125f * 1.5707964f);         // rdata 0x36e1d8
+        sn = Vu0Sinf(((float)ec->cnt + ahead) * 0.125f * 1.5707964f);         // rdata 0x36e1d8
         ScaleW[0] = sn * 0.10000002f + 0.9f;                        // rdata 0x36e1dc
         hs = sn * -9.0f + 10.0f;                                    // rdata 0x36e1e0
         ScaleH[0] = (GetRandValF(0.79999995f) + 0.25f) * hs;
@@ -1279,14 +1302,16 @@ void SubCandleFlameDraw(EFFECT_CONT *ec)
         back = (int)ec->cnt - 5;        // the second quad, five frames behind, wrapped
         if (back < 0)
             back += loop;
-        ScaleW[0] = CandleFlameScaleWGet(type, (int)ec->cnt);
-        ScaleH[0] = CandleFlameScaleHGet(type, (int)ec->cnt);
-        ScaleW[1] = CandleFlameScaleWGet(type, back);
-        ScaleH[1] = CandleFlameScaleHGet(type, back);
+        ScaleW[0] = CandleFlameScaleAt(type, 0, (int)ec->cnt, loop, ahead);
+        ScaleH[0] = CandleFlameScaleAt(type, 1, (int)ec->cnt, loop, ahead);
+        ScaleW[1] = CandleFlameScaleAt(type, 0, back, loop, ahead);
+        ScaleH[1] = CandleFlameScaleAt(type, 1, back, loop, ahead);
         if (ec->in < 10)
             Alpha[1] = -(int)(ec->in * 0x40) / 10 + 0x80;
         else
             Alpha[1] = (int)((ec->in * 0x40 - 0x280) / 10) + 0x40;
+        if (ahead != 0.0f)              // PC
+            Alpha[1] += (int)((ec->in < 10) ? ahead * -6.4f : ahead * 6.4f);
         break;
     case 5:
         DispFlameNum = 1;
@@ -1740,14 +1765,10 @@ static void SubHalo(float *p, int type, int textp, u_int z, u_char r, u_char g, 
     }
     rn = rnbk;
 
-    // PC: the two sprites are laid out on screen around vpos, so they are
-    // tied to it for frame smoothing's in-between cameras.
-    ReiPan_Graph3dBeginWorldAnchor(vpos);
     SetEffSQITex(textp * 2 + eff_wrk.monochro_mode + 0xe, ipos, 1, f + f, f + f, r, g, b,
                  (u_char)((int)((rn / 2 + 7) * (u_int)alp) / 100));
     SetEffSQITex(textp * 2 + eff_wrk.monochro_mode + 0xe, ipos, 1, f, f, r, g, b,
                  (u_char)((int)((rn + 3) * (u_int)alp) / 100));
-    ReiPan_RendererEndAnchor();         // PC
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2065,7 +2086,7 @@ static void EffKind1EDrawParts(float rate, sceVu0FMATRIX mat, float *pos, float 
         part = EffKind1EGetPart(i);
         if (part->on != 0)
         {
-            t = (*cnt[i] * 6.2831855f) / part->period - 3.1415927f;    // rdata 0x36e1f4 / 0x36e1f8
+            t = ((*cnt[i] + EffAhead()) * 6.2831855f) / part->period - 3.1415927f;    // rdata 0x36e1f4 / 0x36e1f8
             alpha = part->alpha_amp * Vu0Sinf(NormalizeAngle(t + part->alpha_phase)) + part->alpha_base;
             rad = part->rad_amp * Vu0Sinf(NormalizeAngle(t + part->rad_phase)) + part->rad_base;
             size = part->size_amp * Vu0Sinf(NormalizeAngle(t + part->size_phase)) + part->size_base;
@@ -2368,6 +2389,24 @@ void EffSealDoorBurnDraw(void)
     SEAL_DOOR_BURN_CTRL *pCtrl = &SealDoorBurnCtrl;
     GS_REG_SET regs[5];
     int alpha;
+
+    // PC: between two ticks the stage's rate goes on; its first frame holds it
+    if (ReiPan_StepAhead() != 0.0f && pCtrl->Counter > 0)
+    {
+        const float k = ReiPan_StepAhead();
+
+        if (pCtrl->Status == 2)
+            pCtrl->AlphaRate = fminf(pCtrl->AlphaRate + k / 10.0f, 1.0f);
+        else if (pCtrl->Status == 3)
+            pCtrl->DeformAlphaRate = fminf(pCtrl->DeformAlphaRate + k / 30.0f, 1.0f);
+        else if (pCtrl->Status == 4)
+            pCtrl->BurnRate = fminf(pCtrl->BurnRate + k / 129.0f, 1.0f);
+        else if (pCtrl->Status == 5)
+        {
+            pCtrl->DeformAlphaRate = fmaxf(pCtrl->DeformAlphaRate - k / 10.0f, 0.0f);
+            pCtrl->AlphaRate = pCtrl->DeformAlphaRate;
+        }
+    }
 
     if (pCtrl->Status == 0 || pCtrl->AlphaRate <= 0.0f)
         return;
@@ -3530,6 +3569,44 @@ void LANTERN::Draw()
     SetGsRegCached(zbuf_reg, SCE_GS_ZBUF_1, 1);
 }
 
+// PC: not in FF3. The lantern k of a frame on, where its next Move would take it
+// but for the flow, the player and the walls: drawn and put back.
+
+void LANTERN::DrawBetween(float k)
+{
+    sceVu0FVECTOR was_pos;
+    sceVu0FMATRIX was_mat;
+    const float   was_ang = ang;
+    const short   was_alpha = alpha;
+    float         turn = ang_vel;
+
+    memcpy(was_pos, pos, sizeof(was_pos));
+    memcpy(was_mat, mat, sizeof(was_mat));
+
+    if (fabsf(turn) > 0.01f)
+        turn *= 0.96f;
+    ang = NormalizeAngle(ang + turn * k);
+    pos[0] += (vel[0] + drift[0] * 0.94f) * 0.89f * k;
+    pos[2] += (vel[2] + drift[2] * 0.94f) * 0.89f * k;
+    if (state == 0)
+        alpha = (short)fminf((float)alpha + 3.0f * k, 128.0f);
+    else if (state == 2)
+        alpha = (short)fmaxf((float)alpha - 3.0f * k, 0.0f);
+
+    sceVu0UnitMatrix(mat);
+    mat[0][0] = mat[1][1] = mat[2][2] = 1.2f;
+    sceVu0RotMatrixY(mat, mat, ang);
+    mat[3][0] += pos[0];
+    mat[3][1] += pos[1];
+    mat[3][2] += pos[2];
+    Draw();
+
+    memcpy(pos, was_pos, sizeof(was_pos));
+    memcpy(mat, was_mat, sizeof(was_mat));
+    ang = was_ang;
+    alpha = was_alpha;
+}
+
 // The player (pos, this frame's move) pushes the lantern out of r + 5.8:
 // the push goes into pos and 0.4 of it into vel, and the move along the
 // circle's tangent spins it.
@@ -3617,7 +3694,10 @@ static void LanternPutDraw(MAP_PUT *put, u_int flags)
     MapLightSetPlayerOnly();
     gra3dSetAmbient(ambient);
     gra3dApplyLight();
-    l->Draw();
+    if (ReiPan_StepAhead() != 0.0f && lantern_effect_on != 0)   // PC
+        l->DrawBetween(ReiPan_StepAhead());
+    else
+        l->Draw();
 }
 
 // ---- one room's lanterns ---------------------------------------------
@@ -4479,6 +4559,12 @@ void EffectLightComeInExecOne(LIGHT_COME_IN_DATA *pData, int AlphaCalcMode)
         AddT += 1.0f;
     pData->TotalS += AddS;
     pData->TotalT += AddT;
+    // PC: and part of the next frame's scroll between two ticks
+    if (ReiPan_StepAhead() != 0.0f)
+    {
+        AddS += (float)(u - 10000) / 10000.0f * ReiPan_StepAhead();
+        AddT += (float)(v - 10000) / 10000.0f * ReiPan_StepAhead();
+    }
     gra3dChangeST((SGDFILEHEADER *)pData->pSgdTop, AddS, AddT);
 
     AlphaRate = EffectLightComeInCalcAlphaRateCamDir(pData->pSgdTop);
@@ -4677,6 +4763,35 @@ void EffectWaterFlowExec(void)
 
     for (pCell = SingleLinkListBeginCell(&WaterFlowList); pCell != nullptr; pCell = SingleLinkListNextCell(pCell))
         EffectWaterFlowExecOne((WATER_FLOW_DATA *)SingleLinkListCellBodyPtr(pCell));
+}
+
+// PC: not in FF3. The surfaces are drawn before EffectWaterFlowExec scrolls them,
+// so a picture between two ticks has its part of the scroll and of the swing put
+// on first (IngameMainBetween); the model data is put back with all the rest.
+
+void EffectWaterFlowBetween(float k)
+{
+    SLL_CELL *pCell;
+
+    for (pCell = SingleLinkListBeginCell(&WaterFlowList); pCell != nullptr; pCell = SingleLinkListNextCell(pCell))
+    {
+        WATER_FLOW_DATA *pData = (WATER_FLOW_DATA *)SingleLinkListCellBodyPtr(pCell);
+        const WATER_FLOW_MOVE_DAT *pDat;
+        float mid, half;
+
+        if (pData == nullptr)
+            continue;
+        gra3dChangeST((SGDFILEHEADER *)pData->pSgdTop,
+                      EffectWaterFlowGetAddS(pData->MoveType, pData->MoveDataNo, pData->Count) * k,
+                      EffectWaterFlowGetAddT(pData->MoveType, pData->MoveDataNo, pData->Count) * k);
+        pDat = EffectWaterFlowGetMoveDat(pData->MoveType);
+        if (pDat->AlphaPeriod < 1)
+            continue;
+        mid  = (float)(pDat->AlphaMax + pDat->AlphaMin) * 0.5f;
+        half = (float)(pDat->AlphaMax - pDat->AlphaMin) * 0.5f;
+        gra3dSetSGDMaterialAlpha((SGDFILEHEADER *)pData->pSgdTop,
+            (u_char)(int)(half * Vu0Sinf(NormalizeAngle(pData->AlphaPhase + 3.1415927f * k / (float)pDat->AlphaPeriod)) + mid));
+    }
 }
 
 // FF3 0x0016e860; FF2 EffectModelAlphaChangeDelete (MioPan effect_obj.c:4045).
@@ -5304,7 +5419,7 @@ void SetPartsDeform(EFFECT_CONT *ec)
             if (ec->flow == 0)
             {
                 if (ec->in != 0)
-                    ef = (int)((float)(ec->cnt * ec->max) / (float)ec->in);
+                    ef = (int)(((float)(ec->cnt * ec->max) + EffAhead() * (float)ec->max) / (float)ec->in);
             }
             else if (ec->flow == 1)
             {
@@ -5313,7 +5428,7 @@ void SetPartsDeform(EFFECT_CONT *ec)
             else if (ec->flow == 2)
             {
                 if (ec->out != 0)
-                    ef = (int)ec->max - (int)((float)(ec->cnt * ec->max) / (float)ec->out);
+                    ef = (int)ec->max - (int)(((float)(ec->cnt * ec->max) + EffAhead() * (float)ec->max) / (float)ec->out);
             }
             else if (ec->flow == 3)
             {
@@ -6029,39 +6144,41 @@ static u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj,
         n = 1;
     }
 
+    const float ahead = EffAhead();                     // PC: the phase shown, not kept
+
     switch (sbj)                                        // jump table rdata 0x353750
     {
     case 0:
         return ret_num;
     case 1:
-        PartsDeformCalcWaveY(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, r, rate);
+        PartsDeformCalcWaveY(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, r + ahead * (spd + spd), rate);
         if (n != 0)
             r = PartsDeformAddIso(r, spd + spd);
         break;
     case 2:
-        PartsDeformCalcWaveZ(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r, rate);
+        PartsDeformCalcWaveZ(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r + ahead * spd * 4.0f, rate);
         if (n != 0)
             r = PartsDeformAddIso(r, spd * 4.0f);       // rdata 0x36e3d8
         break;
     case 3:
-        PartsDeformCalcWaveIsoZ(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r, rate);
+        PartsDeformCalcWaveIsoZ(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r + ahead * (spd + spd), rate);
         if (n != 0)
             r = PartsDeformAddIso(r, spd + spd);
         break;
     case 4:
-        PartsDeformCalcWaveRot(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r, pefi);
+        PartsDeformCalcWaveRot(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r + ahead * (spd + spd), pefi);
         if (n != 0)
             r = PartsDeformAddIso(r, spd + spd);
         break;
     case 5:
-        PartsDeformCalcWaveRotZ(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r, pefi);
+        PartsDeformCalcWaveRotZ(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r + ahead * (spd + spd), pefi);
         if (n != 0)
             r = PartsDeformAddIso(r, spd + spd);
         break;
     case 6:
         // A bounce: loses a fifth of its height (fw[1]) whenever the phase
         // crosses a half period, snapped to rest at 0.02.
-        PartsDeformCalcWaveBound(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r, ec->fw[1]);
+        PartsDeformCalcWaveBound(vt, PDEFORM_VERTEX_W, PDEFORM_VERTEX_H, tsw, tsh, cntw, cnth, r + ahead * 6.0f, ec->fw[1]);
         f3 = Vu0Cosf(r * 3.1415927f / 180.0f) * ec->fw[1];         // rdata 0x36e400 / 0x36e404
         if (n != 0)
             r = PartsDeformAddIso(r, 6.0f);                         // 0x36e408
@@ -6185,8 +6302,9 @@ static void PartsDeform2CalcWaveY(sceVu0FVECTOR *vt, int vnumw, int vnumh,
         col = i % vnumw;
         if (col != 0 && col != vnumw - 1 && row != 0 && row != vnumh - 1)
         {
-            vt[i][0] += Vu0Sinf((ep->r + (float)row * 50.0f) * 3.1415927f / 180.0f) * ep->h * comp * rate;
-            vt[i][1] += Vu0Sinf((ep->r + (float)col * 50.0f) * 3.1415927f / 180.0f) * ep->h * comp * rate;
+            const float r = ep->r - ep->add * EffAhead();               // PC
+            vt[i][0] += Vu0Sinf((r + (float)row * 50.0f) * 3.1415927f / 180.0f) * ep->h * comp * rate;
+            vt[i][1] += Vu0Sinf((r + (float)col * 50.0f) * 3.1415927f / 180.0f) * ep->h * comp * rate;
             if (eff_wrk.stop_flg == 0 && vt[i][0] >= 0.0f && ep->ox < 0.0f)
             {
                 ep->h   = EffRand01() * 0.4f + 0.1f;                    // rdata 0x36e504 / 0x36e508
@@ -6222,7 +6340,7 @@ static void PartsDeform2CalcWaveZ(sceVu0FVECTOR *vt, int vnumw, int vnumh,
         col = i % vnumw;
         if (col != 0 && col != vnumw - 1 && row != 0 && row != vnumh - 1)
         {
-            vt[i][2] = Vu0Sinf((ep->r + l) * 3.1415927f / 180.0f) * (1.0f - l / ml) * ep->h * comp * rate;
+            vt[i][2] = Vu0Sinf((ep->r - ep->add * EffAhead() + l) * 3.1415927f / 180.0f) * (1.0f - l / ml) * ep->h * comp * rate;
             if (eff_wrk.stop_flg == 0 && vt[i][2] >= 0.0f && ep->ox < 0.0f)
             {
                 ep->h   = EffRand01() * 4.0f + 1.0f;                    // rdata 0x36e52c
@@ -6258,8 +6376,8 @@ static void PartsDeform2CalcWaveY2(sceVu0FVECTOR *vt, int vnumw, int vnumh,
         for (i = 0; i < vnumw * vnumh; i++)
         {
             ep = &pefi->ep[i];
-            ep->x = Vu0Sinf((pefi->r + (float)(i / vnumw) * 32.0f) * 3.1415927f / 180.0f) * ep->r * comp * rate;
-            ep->y = Vu0Sinf((pefi->r + (float)(i % vnumw) * 32.0f) * 3.1415927f / 180.0f) * ep->h * comp * rate;
+            ep->x = Vu0Sinf((pefi->r + (spd + spd) * EffAhead() + (float)(i / vnumw) * 32.0f) * 3.1415927f / 180.0f) * ep->r * comp * rate;
+            ep->y = Vu0Sinf((pefi->r + (spd + spd) * EffAhead() + (float)(i % vnumw) * 32.0f) * 3.1415927f / 180.0f) * ep->h * comp * rate;
 
             if (ep->y >= 0.0f && ep->oy < 0.0f)
             {
@@ -6313,17 +6431,17 @@ static void PartsDeform2CalcWaveType2(sceVu0FVECTOR *vt, int vnumw, int vnumh,
     (void)pPara;
 
     for (i = 0; i < 17; i++)
-        SinCalcBuf[i] = Vu0Sinf((pefi->r + (float)i * 50.0f) * 3.1415927f / 180.0f) * rate;
+        SinCalcBuf[i] = Vu0Sinf((pefi->r + (spd + spd) * EffAhead() + (float)i * 50.0f) * 3.1415927f / 180.0f) * rate;
 
     for (j = 1; j < vnumh - 1; j++)
     {
         for (i = 1; i < vnumw - 1; i++)
         {
             ll = (j < 17) ? SinCalcBuf[j]
-                          : Vu0Sinf((pefi->r + (float)j * 50.0f) * 3.1415927f / 180.0f) * rate;
+                          : Vu0Sinf((pefi->r + (spd + spd) * EffAhead() + (float)j * 50.0f) * 3.1415927f / 180.0f) * rate;
             vt[j * vnumw + i][0] += ll;
             ll = (i < 17) ? SinCalcBuf[i]
-                          : Vu0Sinf((pefi->r + (float)i * 50.0f) * 3.1415927f / 180.0f) * rate;
+                          : Vu0Sinf((pefi->r + (spd + spd) * EffAhead() + (float)i * 50.0f) * 3.1415927f / 180.0f) * rate;
             vt[j * vnumw + i][1] += ll;
         }
     }
@@ -6525,7 +6643,9 @@ static const sceVu0FVECTOR haze_center = { 0.0f, 0.0f, 0.0f, 1.0f };
 // A haze record's level: 1 at cnt 0 down to 0 at 10, 0 outside.
 // FF3 0x0016bc00.
 
-float EffHazeLevel(int cnt)
+// PC: a float, which a picture between two ticks reads between the frames.
+
+float EffHazeLevel(float cnt)
 {
     float lvl = 0.0f;
 
@@ -6533,7 +6653,7 @@ float EffHazeLevel(int cnt)
     {
         lvl = 1.0f;                     // rdata 0x36e578
         if (cnt > -1)
-            lvl = 1.0f - (float)cnt / 10.0f;    // rdata 0x36e57c
+            lvl = 1.0f - fminf(cnt, 10.0f) / 10.0f;    // rdata 0x36e57c
     }
     return lvl;
 }
@@ -6644,8 +6764,8 @@ static int EffHazeDistortDraw(float *pos, int cnt)
 
     if (cnt < 11)
     {
-        grow = ((float)cnt * 0.44f) / 10.0f + 1.02f;    // rdata 0x36e598 / 0x36e59c / 0x36e5a0
-        lvl = EffHazeLevel(cnt);
+        grow = (((float)cnt + ReiPan_StepAhead()) * 0.44f) / 10.0f + 1.02f;    // rdata 0x36e598 / 0x36e59c / 0x36e5a0
+        lvl = EffHazeLevel((float)cnt + ReiPan_StepAhead());
         rgba_c[3] = (u_char)(int)(lvl * 70.0f);         // rdata 0x36e5a4
         rgba_o[3] = (u_char)(int)(lvl * 0.0f);
         LocalCopyBtoLAdrs(1, HAZE_EE_STASH, 0x2bc0);
@@ -6686,13 +6806,15 @@ static int EffHazeFlashDraw(float *pos, int cnt)
     if (cnt >= 9)
         return 0;
 
-    size = (float)cnt * 6.0f * 0.125f + 3.0f;     // rdata 0x36e5d4 / 0x36e5d8 / 0x36e5dc
+    size = ((float)cnt + ReiPan_StepAhead()) * 6.0f * 0.125f + 3.0f;     // rdata 0x36e5d4 / 0x36e5d8 / 0x36e5dc
     if (cnt > 0)
     {
         alpha = 8;
         if (cnt > 3)
-            alpha = (u_char)(int)((1.0f - (float)(cnt - 4) * 0.25f) * 8.0f);    // rdata 0x36e5e4 / 0x36e5e0 / 0x36e5e8
+            alpha = (u_char)(int)(fmaxf(1.0f - ((float)(cnt - 4) + ReiPan_StepAhead()) * 0.25f, 0.0f) * 8.0f);    // rdata 0x36e5e4 / 0x36e5e0 / 0x36e5e8
     }
+    else
+        alpha = (u_char)(int)(ReiPan_StepAhead() * 8.0f);   // PC: 0 in a tick
     Vector2Rot(dir, &rot_x, &rot_y);
     sceVu0UnitMatrix(m);
     sceVu0RotMatrixX(m, m, NormalizeAngle(rot_x));
@@ -6833,10 +6955,6 @@ static float EffRenzFlareMain(float strength, float flicker, float *pos, float *
             vpos[1] = pos1[1] + my * e->lscl;
             vpos[2] = pos1[2];
             vpos[3] = 1.0f;
-            // PC: the ghost sits at (1 + lscl) times the light's offset from
-            // the screen centre, so under frame smoothing's in-between
-            // cameras it moves that many times as far as the light does.
-            ReiPan_Graph3dBeginWorldAnchor(pos, 1.0f + e->lscl);
             if (i == 4)
             {
                 SetEffSQTex(0xe, vpos, 0, 80.0f, 80.0f, 0xff, 0x80, 0x80,
@@ -6851,7 +6969,6 @@ static float EffRenzFlareMain(float strength, float flicker, float *pos, float *
             SetEffSQTex(e->type, vpos, 0, e->tscl * 10.0f, e->tscl * 10.0f,   // rdata 0x36e640
                         e->rgba[0], e->rgba[1], e->rgba[2],
                         (u_char)((int)((float)e->rgba[3] * f) & 0xff));
-            ReiPan_RendererEndAnchor();     // PC
         }
     }
     return flicker;
@@ -7549,7 +7666,7 @@ static void EffKind1DTrailOffset(int no, int life, float *pos, float *trail, flo
         age = all - life - 1;
         if (prm->TrailLag <= age)
         {
-            t = (float)(age - prm->TrailLag) / (float)(all - prm->TrailLag - 1);
+            t = ((float)(age - prm->TrailLag) + EffAhead()) / (float)(all - prm->TrailLag - 1);     // PC: + EffAhead
             for (i = 0; i < 4; i++)
                 out[i] = trail[i] + (pos[i] - trail[i]) * (1.0f - t * t);  // rdata 0x36e7c4
             return;
@@ -7985,6 +8102,54 @@ static int EffKind1DParticleStep(KIND1D_WRK *wrk, float *wind, int no)
     return num;
 }
 
+// PC: not in FF3. Every live particle k of a frame on from its last step, for the
+// cloud is drawn before it is moved: the step above with a share for the frame.
+// No wind change, spawn or life lost; the slots are put back after the picture.
+
+static void EffKind1DParticleBetween(KIND1D_WRK *wrk, float *wind, float k)
+{
+    const KIND1D_PARAM *prm = EffKind1DGetParam((u_int)wrk->No);
+    const int   in_keep = prm->In + prm->Keep;
+    const int   all = in_keep + prm->Out;
+    const float s0 = (float)prm->Scale[0] / 100.0f;
+    const float s1 = (float)prm->Scale[1] / 100.0f;
+    sceVu0FMATRIX unit, m;
+    int i, c;
+
+    sceVu0UnitMatrix(unit);
+    if ((u_int)(wrk->No - 6) < 2)
+        sceVu0RotMatrixY(m, unit, NormalizeAngle(wrk->pRot[1]));
+    else
+        sceVu0UnitMatrix(m);
+
+    for (i = 0; i < KIND1D_PARTICLE_NUM; i++)
+    {
+        KIND1D_PARTICLE *p = &wrk->Part[i];
+        sceVu0FVECTOR v;
+
+        if (p->Life == 0 || all == 0)
+            continue;
+
+        // what the last step showed was one frame older than its life says now
+        const float age = fmaxf((float)(all - p->Life - 1) + k, 0.0f);
+        float fade = 1.0f;
+
+        if (age < (float)prm->In)
+            fade = age / (float)prm->In;
+        else if ((float)in_keep <= age)
+            fade = (prm->Out == 0) ? 0.0f : fmaxf(1.0f - (age - (float)in_keep) / (float)prm->Out, 0.0f);
+        p->Scale = (s1 - s0) * (age / (float)all) + s0;
+        p->Alpha = (int)((float)prm->Alpha * fade);
+
+        for (c = 0; c < 4; c++)
+            v[c] = p->Vel[c] + wind[c];
+        sceVu0ApplyMatrix(v, m, v);
+        for (c = 0; c < 3; c++)
+            p->Pos[c] += v[c] * k;
+        p->Rot += p->Spin * k;
+    }
+}
+
 // The cloud: GS state from the set (its ALPHA, bilinear, z test without z
 // write), every live particle's quad facing the camera, turned by its Rot and
 // scaled, guard-band clipped (x / y 0x4000..0xc000, z 1..0xffffff), drawn far
@@ -8086,6 +8251,12 @@ static KIND1D_WRK *EffKind1DCtrl(float rate, KIND1D_WRK *wrk, SINGLE_LINK_LIST *
     sceVu0UnitMatrix(bill);
     sceVu0RotMatrixX(bill, bill, NormalizeAngle(rot_x));
     sceVu0RotMatrixY(bill, bill, NormalizeAngle(rot_y));
+
+    if (EffAhead() != 0.0f)             // PC
+    {
+        EffKind1DGetWind(wind, wrk);
+        EffKind1DParticleBetween(wrk, wind, EffAhead());
+    }
 
     num = 0;
     for (i = 0; i < KIND1D_PARTICLE_NUM; i++)
@@ -8794,6 +8965,18 @@ static void EffLampDrawNormal(EFF_LAMP *lamp, u_long *regs)
         }
     }
 
+    // PC: between two ticks the glow is that much further on; what is kept is not
+    const float rot_keep = rot;
+    if (EffAhead() != 0.0f)
+    {
+        rot += ((lit == 0) ? 0.0581776425f : 0.08726646f) * EffAhead();
+        if (state == 1)
+            t = fminf(new_cnt - 1.0f + EffAhead(), fade_time) / fade_time;
+        else if (state == 2)
+            t = 1.0f - fminf(new_cnt - 1.0f + EffAhead(), fade_time) / fade_time;
+        t = fminf(fmaxf(t, 0.0f), 1.0f);
+    }
+
     EffLampFaceMatrix(m_face, rot_x, rot_y, pos);
     sceVu0UnitMatrix(m_glow);
     sceVu0RotMatrixZ(m_glow, m_glow, NormalizeAngle(rot));
@@ -8834,7 +9017,7 @@ static void EffLampDrawNormal(EFF_LAMP *lamp, u_long *regs)
         Set3DPosTexure2(3.12f, 3.12f, m_spk[2], regs, 0x50, 0xff, 0xf0, 0xf0, (u_char)a, 0);
     }
 
-    lamp->Rot = rot;
+    lamp->Rot = rot_keep;
     lamp->State = state;
     lamp->Cnt = new_cnt;
 }
@@ -8842,18 +9025,20 @@ static void EffLampDrawNormal(EFF_LAMP *lamp, u_long *regs)
 // A triangle wave over 2 * half frames: a at cnt 0, b at half, back to a.
 // FF3 0x002b5900.
 
-static int EffLampFlickerTri(int cnt, int half, int a, int b)
+// PC: cnt a float, which a picture between two ticks reads between the frames.
+
+static int EffLampFlickerTri(float cnt, int half, int a, int b)
 {
     float t = 1.0f;                     // rdata 0x36eb04 (half <= 0)
 
     if (cnt < half)
     {
         if (0 < half)
-            t = (float)cnt / (float)half;
+            t = cnt / (float)half;
         return (int)((float)(b - a) * t + (float)a);
     }
     if (0 < half)
-        t = (float)(cnt - half) / (float)half;
+        t = (cnt - (float)half) / (float)half;
     return (int)((float)(a - b) * t + (float)b);
 }
 
@@ -8885,10 +9070,10 @@ static void EffLampDrawAdd(EFF_LAMP *lamp, u_long *regs)
     if (++lamp->Flk[3] > 0x4a)
         lamp->Flk[3] = 0;
 
-    size0 = (float)EffLampFlickerTri(lamp->Flk[0], 0x4d, 0x16, 0x16) / 100.0f;   // rdata 0x36eaac
-    size1 = (float)EffLampFlickerTri(lamp->Flk[1], 0x16, 0x3b, 0x50) / 100.0f;
-    a0 = (u_char)EffLampFlickerTri(lamp->Flk[2], 0x47, 0x20, 0x44);
-    a1 = (u_char)EffLampFlickerTri(lamp->Flk[3], 0x25, 0x19, 0x3b);
+    size0 = (float)EffLampFlickerTri((float)lamp->Flk[0] + ReiPan_StepAhead(), 0x4d, 0x16, 0x16) / 100.0f;   // rdata 0x36eaac
+    size1 = (float)EffLampFlickerTri((float)lamp->Flk[1] + ReiPan_StepAhead(), 0x16, 0x3b, 0x50) / 100.0f;
+    a0 = (u_char)EffLampFlickerTri((float)lamp->Flk[2] + ReiPan_StepAhead(), 0x47, 0x20, 0x44);
+    a1 = (u_char)EffLampFlickerTri((float)lamp->Flk[3] + ReiPan_StepAhead(), 0x25, 0x19, 0x3b);
 
     cam_pos = gra3dcamGetPosition();
     pCam = gra3dGetCamera();
@@ -9731,6 +9916,31 @@ static void EffParticleStep(EFF_PARTICLE *p, EFF_PARTICLE_CTRL *ctrl)
         p->Alive = 0;
 }
 
+// PC: not in FF3. The step above for k of a frame, from what the tick's own left:
+// no kick, no life lost, no floor.
+
+static void EffParticleBetween(EFF_PARTICLE *p, const EFF_PARTICLE_CTRL *ctrl, float k)
+{
+    int i;
+
+    if (p->Alive == 0)
+        return;
+    if (p->Move != 0)
+    {
+        for (i = 0; i < 3; i++)
+        {
+            float v = (p->Vel[i] + p->Acc[i] * ctrl->Drag) * ctrl->Drag;
+
+            if (i == 1)
+                v += p->Gravity;
+            p->Pos[i] += v * k;
+        }
+        p->Ang += p->AngVel * k;
+    }
+    p->SizeX += p->SizeAdd * k;
+    p->SizeY += p->SizeAdd * k;
+}
+
 // ---- list C particle draws (out of line, 0x2b4968..0x2b5900) --------------
 
 // local -> screen of a particle: the unit matrix turned by rot (x, y, then
@@ -9762,6 +9972,8 @@ static inline int EffParticleOffScreen(const sceVu0IVECTOR v)
 // The particle's alpha: Col[3], faded by the life left (Life 0: never).
 static inline u_int EffParticleAlpha(const EFF_PARTICLE *p, u_int a)
 {
+    if (p->Life != 0 && EffAhead() != 0.0f)     // PC
+        return (u_int)((float)(int)a * fmaxf((float)(p->Life - p->Age) - EffAhead(), 0.0f) / (float)p->Life) & 0xff;
     if (p->Life != 0)
         a = (u_int)(((int)a * (p->Life - p->Age)) / p->Life) & 0xff;
     return a;
@@ -10152,6 +10364,16 @@ static int EffParticleCtrlExec(EFF_PARTICLE_CTRL *ctrl)
             EffParticleStep(p, ctrl);
             if (has_after && ctrl->FloorY < p->Pos[1])
                 after_move[ctrl->Type](p, ctrl);
+        }
+        if (EffAhead() != 0.0f)         // PC
+        {
+            for (i = 0; i < ctrl->Num; i++)
+            {
+                p = &ctrl->pPart[i];
+                EffParticleBetween(p, ctrl, EffAhead());
+                if (has_after && ctrl->FloorY < p->Pos[1])
+                    p->Pos[1] = ctrl->FloorY;
+            }
         }
     }
 

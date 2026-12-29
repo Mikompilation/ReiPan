@@ -58,6 +58,7 @@ struct PHOTO_MODE_WRK                   /* 0x510 on the EE */
     void LoadRestore();                    // FF3 0x001b58b0 (PhotoModeWrkLoadRestore): reloads the mode's SE bank
     void ClearFlag();                      // FF3 0x001b58e0 (PhotoModeWrkClearFlag): mode = PHOTO_MODE_FINDER, no bank change
     void Main();                           // FF3 0x001b58e8 (PhotoModeWrkMain)
+    void Between(float k);                 // PC: what the tick's Main left, part of a frame on
     void HudFadeInit();                    // FF3 0x001b59e0 (PhotoModeHudFadeInit)
     void HudFadeMain();                    // FF3 0x001b5a10 (PhotoModeHudFadeMain)
     void FinderMain();                     // FF3 0x001b5ba8 (PhotoModeWrkFinderMain)

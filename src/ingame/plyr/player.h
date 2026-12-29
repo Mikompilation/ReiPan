@@ -334,6 +334,7 @@ void PlyrSetHpByDifficulty(u_char diff);    // hp = hp_max from the table; 0xff:
 void PlyrClear234(void);                // current player work +0x234 = 0
 
 int       PlayerMain(void);             // per frame; returns PLYR_WRK._234 != 0 (callers ignore it)
+void      PlayerMainBetween(void);      // PC: her move and pose in a picture between two ticks
 int       GetPlyrAreaNo(void);
 PLYR_WRK *GetPlyrWrk(s_char no);
 u_char    PlyrGetCurNo(void);           // ingame_wrk.b00 (was GetPlyrRoomID)
@@ -448,6 +449,7 @@ int   PlyrStatusIs(u_char status);      // (was matched to FF2 PlayerModeIsFinde
 u_char PlyrGet348(void);                // (was matched to FF2 InDamageState)
 int   PlyrHasMove320(void);
 void  PlyrMapPosUpdate(void);           // map hits, floor and area after a move; hold_move = the move
+void      PlyrMapPosShare(const float *from, float share);     // PC: the same for a part of a step
 int   PlyrOnMapObj(u_char kind);        // a map hit object of that kind at the player
 void  PlyrSet338(void);                 // _338 = 90 frames
 

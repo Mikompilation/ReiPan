@@ -42,7 +42,9 @@ void  PlyrGaugeSlowEnd(PLYR_GAUGE *gauge);                              // the s
 void  PlyrGaugeSeStop(PLYR_GAUGE *gauge);                               // stops its loop SE (PlyrSeStopAll)
 void  PlyrGaugeDraw(float x, float y, PLYR_GAUGE *gauge, int alpha);    // HUD; alpha 0..0x80 (0..100 with the viewfinder)
 void  PlyrGaugeMain(PLYR_GAUGE *gauge);                                 // per frame (PhotoModeWrkFinderMain / RealMain)
+void PlyrGaugeBetween(PLYR_GAUGE *gauge, float k);      // PC: what it shows part of a frame on
 float PlyrGaugeTimeStep(PLYR_GAUGE *gauge);                             // the player's timer step (PlayerMain, PlyrStatusCtrl, ...)
+float PlyrGaugeTickStep(PLYR_GAUGE *gauge);                             // PC: the same, a whole tick's also between two
 float PlyrGaugeDmgRate(PLYR_GAUGE *gauge);                              // the hold damage rate (0.34 in the slow mode)
 void *PlyrGaugeGetSaveData(PLYR_GAUGE *gauge);                          // its save block: disp and fill (8 bytes)
 

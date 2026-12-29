@@ -45,6 +45,10 @@ int ReiPan_Rand(void);
 // its static initialiser and a real PS2 replayed the same sequence every boot.
 void ReiPan_SRand(unsigned long long seed);
 
+// Where the stream is, for the state log (reipan/replay/): two runs whose
+// states differ have drawn a different number of values.
+unsigned long long ReiPan_RandState(void);
+
 #ifdef __cplusplus
 }
 #endif

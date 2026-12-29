@@ -234,6 +234,10 @@ public:
     virtual void SetShapeLoop(int no, int loop);    // FF3 0x002bd830, vtable +0x4c (MotScrHdlPlay modes 2/3, loop 1: sets VertexMotion.hold, the frame frozen); empty
     virtual ModelCollision *GetCollision(void); // FF3 0x002bd838, vtable +0x50: collision (MapLoadRoomMission)
 
+    // PC: something in it moves by itself, or hangs on what moves: it is worth
+    // another SetMatrix in a picture between two ticks (ReiPan_StepMoving).
+    virtual bool MovesBetween() const { return false; }
+
     // Forwarders to the object (FF3 jumps to ModelObject's member with this->obj).
     void Draw();                                    // FF3 0x002106c0 (MapObjMdlDraw, GameModel::DrawMdl)
     void DrawAlpha();                               // FF3 0x002106d8 (no callers)

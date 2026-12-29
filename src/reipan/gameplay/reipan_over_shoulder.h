@@ -106,6 +106,10 @@ void ReiPan_OverShoulderCameraCtrl(void);
 /* End of CameraMain(). */
 void ReiPan_OverShoulderEndFrame(void);
 
+/* Around a picture between two ticks, whose steps of this camera do not count. */
+void ReiPan_OverShoulderKeep(void);
+void ReiPan_OverShoulderPutBack(void);
+
 /* This camera is on screen (this frame, once CameraMain() has run). */
 int ReiPan_OverShoulderActive(void);
 

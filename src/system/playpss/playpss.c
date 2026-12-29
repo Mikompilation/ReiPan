@@ -32,6 +32,10 @@
 #include "sdk/libgraph.h"               // sceGsSyncPath
 #include "sdk/libsdr.h"                 // sceSdRemoteInit
 
+#include "reipan/replay/reipan_replay.h" // PC: ReiPan_ReplayValue
+
+static int playpss_open;                // PC: see playPssIsOpen
+
 #define PSS_MUX_BUFF_SIZE       0x4000  // one block of program stream per read
 #define PSS_PICTURE_MB          0x460   // macroblocks per picture: 640x448 / 16x16
 #define PSS_IPU_DMA_SIZE        0x1000  // the IPU is fed in 4 KB slices
@@ -191,6 +195,7 @@ static void videoDecMain(void *arg)
 // FF3 0x00271f68
 void playPssStartNoWait(playPssReadFunc read, playPssRsrcs *rsrcs)
 {
+    playpss_open         = 1;           // PC
     Flags.bStarted       = 0;
     Flags.bPauseFlg      = 0;
     Flags.bSendImage     = 0;
@@ -325,13 +330,17 @@ void playPssStart(playPssReadFunc read, playPssRsrcs *rsrcs)
 // FF3 0x00272288
 int playPssIsReady(void)
 {
-    return fillBuff(&playpss_mp, 0) == 0;
+    int ready = fillBuff(&playpss_mp, 0) == 0;
+    ReiPan_ReplayValue(REIPAN_REPLAY_MOVIE_READY, &ready, sizeof(ready));   // PC
+    return ready;
 }
 
 // FF3 0x002722b0
 int playPssMain(playPssRsrcs *rsrcs, int vram_adrs)
 {
-    return playPssSetPacket(rsrcs, vram_adrs, nullptr);
+    int ret = playPssSetPacket(rsrcs, vram_adrs, nullptr);
+    ReiPan_ReplayValue(REIPAN_REPLAY_MOVIE, &ret, sizeof(ret));             // PC
+    return ret;
 }
 
 // FF3 0x002722c8
@@ -469,6 +478,13 @@ void playPssEnd(void)
 
     sceMpegReset(&playpss_mp);
     sceMpegDelete(&playpss_mp);
+    playpss_open = 0;                   // PC
+}
+
+// PC: not in FF3. A movie is open: from its start to playPssEnd.
+int playPssIsOpen(void)
+{
+    return playpss_open;
 }
 
 // One video payload into the demux ring; 0 refuses it (libmpeg offers it

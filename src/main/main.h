@@ -11,6 +11,7 @@
 #define _MAIN_MAIN_H
 
 void GameSystemStart(void);
+int  GameSystemPicture(void);                   // PC: not in FF3
 void GameSystemFrame(void);
 void GameSystemEnd(void);
 

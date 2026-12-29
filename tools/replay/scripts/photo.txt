@@ -1,0 +1,16 @@
+# The Camera Obscura: photographs, their flash and what comes after.  Chapter 1
+# lets go of her at 750.  See walk.txt for the format.
+
+boot  30    100000  cross tap=40
+boot  50    100000  left tap=40
+boot  60    100000  start tap=90
+
+play  800   804     triangle
+play  860   863     cross
+play  1080  1160    rx=220 ry=127
+play  1180  1183    cross
+play  1400  1404    triangle
+play  1440  1560    square turn=170
+play  1600  1604    triangle
+play  1680  1683    cross
+play  1720  1800    lx=200 ly=60

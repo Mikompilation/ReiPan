@@ -19,6 +19,7 @@
 #include "graphics/graph3d/gra3d.h"     // gra3dGetCamera, gra3dcamGetPosition
 #include "graphics/gs_reg.h"            // GS_REG_SET, SetGsRegsCached
 #include "reipan/os/reipan_rand.h"      // ReiPan_Rand, REIPAN_RAND_MAXF
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -304,6 +305,27 @@ void ContTorch2(TORCH_CTRL *pTc, float *pos, int Depth,
     EffCandleFreaDraw((FreaSize * (float)pTc->disp * 3.3f * StartScale) / 200.0f, 0.0f, wpos, Depth,
                       FreaR, FreaG, FreaB, (int)((FreaAlpha * (float)pTc->disp) / 200.0f));
 
+    // PC: drawn before they are moved, so the picture's part of a move first. An
+    // age is one behind: the last update coloured them by the life they had then.
+    if (ReiPan_StepAhead() != 0.0f && pTc->blife != 0) {
+        const float k = ReiPan_StepAhead();
+        const float a0 = (float)pParam->StartAlpha * pTc->AlphaRate;
+        const float a1 = (float)pParam->EndAlpha * pTc->AlphaRate;
+        const float s1 = (float)pParam->EndScale / 100.0f;
+
+        for (int i = 0; i < 200; i++) {
+            PARTICLE *p = &pTc->particles[i];
+
+            if (p->lifetime == 0)
+                continue;
+            const float Progress = 1.0f - ((float)p->lifetime + 1.0f - k) / (float)pTc->blife;
+            for (int c = 0; c < 3; c++)
+                p->position[c] += p->velocity[c] * k;
+            p->color[3] = (a1 - a0) * Progress + a0;
+            p->Scale = (s1 - StartScale) * Progress + StartScale;
+        }
+    }
+
     // 4289.9995f: the ROM's literal (FF2's 4290 one ulp down).
     pTc->disp = (short)draw_distortion_particles2(local_screen, local_clip, 200, pTc->particles,
                                                   (WholeScale * 4289.9995f) / pCam->fFov,
@@ -522,6 +544,27 @@ static SPARK_CTRL *ContTorchSpark(float size, float sr, SPARK_CTRL *pSc, float *
     sceVu0TransMatrix(local_world, work, pos);
     sceVu0MulMatrix(local_screen, pCam->matWorldScreen, local_world);
     sceVu0MulMatrix(local_clip, pCam->matWorldClipPolygon, local_world);
+    if (ReiPan_StepAhead() != 0.0f && eff_wrk.stop_flg == 0) {      // PC: as ContTorch2
+        const float k = ReiPan_StepAhead();
+        const float a0 = (float)pSparkParam->StartAlpha * pSc->AlphaRate;
+        const float a1 = (float)pSparkParam->EndAlpha * pSc->AlphaRate;
+        const float s0 = (float)pSparkParam->StartScale / 100.0f;
+        const float s1 = (float)pSparkParam->EndScale / 100.0f;
+
+        for (int i = 0; i < 50; i++) {
+            PARTICLE *p = &pSc->particles[i];
+
+            if (p->lifetime == 0)
+                continue;
+            for (int c = 0; c < 3; c++)
+                p->position[c] += p->velocity[c] * k;
+            if (p->lifetime == p->BaseLifeTime || p->BaseLifeTime == 0)
+                continue;               // not aged yet
+            const float Progress = 1.0f - ((float)p->lifetime + 1.0f - k) / (float)p->BaseLifeTime;
+            p->color[3] = (a1 - a0) * Progress + a0;
+            p->Scale = (s1 - s0) * Progress + s0;
+        }
+    }
     pSc->disp = (short)draw_distortion_particles2(local_screen, local_clip, 50, pSc->particles,
                                                   (size * sr * pSc->WholeScale) / pCam->fFov,
                                                   effdat[0x4c + eff_wrk.monochro_mode].tex0, 0x48);

@@ -9,6 +9,8 @@
 
 #include "reipan_ots_geometry.h"
 
+#include "reipan/os/reipan_step.h"
+
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -195,7 +197,8 @@ extern "C" {
 
 int ReiPan_OtsGeomCollecting(void)
 {
-    return g_enabled && g_scenery > 0 && g_suspend == 0;
+    /* A picture between two ticks draws what the tick has given already. */
+    return g_enabled && g_scenery > 0 && g_suspend == 0 && !ReiPan_StepIsPartial();
 }
 
 void ReiPan_OtsGeomSetEnabled(int on)

@@ -481,6 +481,8 @@ void      EnemyMainLoadRestore(void);   // empty in FF3
 void      EnemyMain(void);              // per frame: the 16 slots, the HUD targets, FlyRule
 void      EnemyDrawOne(ENE_WRK *ene, u_int flags);  // flags 0x200: the second pass (+0x4d0 0xc00000 enemies)
 void      EnemyMotionWorkOne(ENE_WRK *ene);
+void EneShiftBetween(ENE_WRK *ene, float *pos, float *rot);    // PC: how far it goes in a picture between two ticks
+void      EneGlideSet(ENE_WRK *ene, float x, float y, float z);     // PC: this tick's step besides the motion's (enemy_act.c)
 
 void      EneMahi0Req(ENE_WRK *ene, float frames);
 void      EneMahi0End(ENE_WRK *ene, int fx);    // fx: the end particle and SE when visible

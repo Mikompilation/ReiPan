@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../os/reipan_rewind.h"     // ReiPan_RewindLock
 #include "../reipan_memory.h"        // ReiPan_TryGetHostPointer
 #include "reipan_undub.h"            // the Japanese disc's sectors
 #include "libcdvd.h"                 // sceCdSearchFile / sceCdReadFile / sceCdlFILE
@@ -322,7 +323,19 @@ extern "C" int ReiPan_FileLoadServe(const ReiPan_FileLoadReq *req)
         target = (void *)req->ee_adrs;
     }
 
-    loaded = ReiPan_FileLoadReadData(req, target, &read_size);
+    // Into the game's memory only at the end and in one go: a picture between
+    // two ticks may have that memory taken back, and must not find or undo half
+    // a file (reipan_rewind.h).
+    const unsigned int out_size = req->is_cmp != 0 ? req->raw_size : request_size;
+    void *staged = req->is_spu == 0 && target != (void *)0 && out_size != 0 ? malloc(out_size) : (void *)0;
+    loaded = ReiPan_FileLoadReadData(req, staged != (void *)0 ? staged : target, &read_size);
+
+    ReiPan_RewindLock();
+    if (loaded != 0 && staged != (void *)0)
+    {
+        memcpy(target, staged, out_size);
+    }
+    free(staged);
 
     if (loaded == 0)
     {
@@ -346,6 +359,7 @@ extern "C" int ReiPan_FileLoadServe(const ReiPan_FileLoadReq *req)
         }
         read_size = (int)request_size;
     }
+    ReiPan_RewindUnlock();
 
     return read_size;
 }

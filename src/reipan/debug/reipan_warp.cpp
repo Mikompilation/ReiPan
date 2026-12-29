@@ -70,11 +70,13 @@
 #include "ingame/sound/snd_ctrl.h"              // SndAllBufStop, SndSeBankRelease
 #include "ingame/story_door.h"                  // MapAreaNoGet, MapAreaSideGet, MapAreaGetSaveData
 #include "main/gphase.h"                        // GetGPhaseCtrl, GPHASE_NODE, GPHASE_STATE_*
+#include "system/os/system.h"                   // ChangeVideoMode (pal=)
 #include "outgame/option.h"                     // OptionApplySound
 #include "outgame/title_menu.h"                 // TitleMenuDecide, TitleMenuFlagSet
 #include "reipan/io/reipan_file.h"              // ReiPan_FileOpen / Read / Write
 #include "reipan/io/reipan_log.h"               // ReiPan_LogPrintf
 #include "reipan/io/reipan_paths.h"             // ReiPan_PathResolveUser / PrepareUser
+#include "reipan/replay/reipan_replay.h"        // ReiPan_ReplayEnv
 #include "reipan/save/reipan_save_paths.h"      // PathUtf8
 #include "system/eeiop/cd_file_dat.h"           // MENU_START_BD_BD
 #include "system/mc/dat/save_data.h"            // save_game_data
@@ -722,7 +724,7 @@ bool ApplyLoad()
     // REIPAN_SNAP_SKIP="51,52": blocks left as the new game has them, to
     // find a block whose restore breaks the game (bisect with it).
     std::vector<int> skip;
-    if (const char *env = std::getenv("REIPAN_SNAP_SKIP"))
+    if (const char *env = ReiPan_ReplayEnv("REIPAN_SNAP_SKIP"))
     {
         for (const char *p = env; *p != '\0'; p++)
         {
@@ -1250,13 +1252,14 @@ WarpParams ChapterParams(int chapter);
 // REIPAN_WARP="chapter=2,area=47,world=1,side=0,player=0,db=0,stop=0,cat=0,tp=0"
 // (chapter alone: that chapter's start area and world; cat=N: beside cat
 // label N; x=..,z=..[,rot=..]: room position; neither: the game's own start;
-// tp=N: then teleport beside cat label N) and REIPAN_SNAPSHOT=<file or name
+// tp=N: then teleport beside cat label N; pal=1: in the 50 Hz video mode, as
+// the frame-rate screen sets it) and REIPAN_SNAPSHOT=<file or name
 // in the snapshot folder>: requested once at boot, carried out when the
 // title is up.
 void ReadEnvironment()
 {
-    const char *warp = std::getenv("REIPAN_WARP");
-    const char *snap = SDL_getenv("REIPAN_SNAPSHOT");     // a path, so UTF-8
+    const char *warp = ReiPan_ReplayEnv("REIPAN_WARP");
+    const char *snap = ReiPan_ReplayEnv("REIPAN_SNAPSHOT");     // a path, so UTF-8
 
     if (warp != nullptr && *warp != '\0')
     {
@@ -1298,7 +1301,8 @@ void ReadEnvironment()
                 else if (key == "clear")   p.then_clear = v;
                 else if (key == "sky")     p.then_sky = v;
                 else if (key == "cleared") g_cleared = std::clamp(v, 0, 3);
-                warp_keys |= key != "cleared";
+                else if (key == "pal" && v != 0) ChangeVideoMode(VIDEO_MODE_PAL);
+                warp_keys |= key != "cleared" && key != "pal";
             }
             if (end == std::string::npos)
             {

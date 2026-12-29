@@ -1,4 +1,5 @@
 #include "reipan_config.h"
+#include "os/reipan_between.h"
 
 #include "io/reipan_file.h"
 #include "io/reipan_input.h"
@@ -46,9 +47,7 @@ ReiPan_Config reipan_config = {
         /* .aspect_ratio      = */ 16.0f / 9.0f,
         /* .lighting_mode     = */ REIPAN_LIGHTING_VERTEX,
         /* .shadow_filter     = */ REIPAN_SHADOW_FILTER_SOFT,
-        /* .extra_presents    = */ 0,
-        /* .interpolate_presents = */ 1,
-        /* .interpolate_geometry = */ 1,
+        /* .picture_rate = */ 0,
         /* HDR is off by default and deliberately so: it is the one setting
          * here that cannot be judged from the code, only from the panel in
          * front of the player, and a first run that silently re-grades the
@@ -1376,9 +1375,15 @@ static void ConfigLoadOnce(void)
     ReadAspect("render", "aspect", &r->aspect_mode, &r->aspect_ratio);
     ReadEnum("lighting", "spotlights", kLightingModes, &r->lighting_mode);
     ReadEnum("shadow", "filter", kShadowFilters, &r->shadow_filter);
-    ReadInt("smoothing", "extra_presents", &r->extra_presents);
-    ReadInt("smoothing", "interpolate_camera", &r->interpolate_presents);
-    ReadInt("smoothing", "interpolate_motion", &r->interpolate_geometry);
+    /* extra_presents is what "Unlocked" wrote before the game drew its own
+     * pictures between the ticks. */
+    int extra_presents = 0;
+    ReadInt("smoothing", "extra_presents", &extra_presents);
+    ReadInt("smoothing", "picture_rate", &r->picture_rate);
+    if (extra_presents > 0 && r->picture_rate == 0)
+    {
+        r->picture_rate = REIPAN_PICTURES_DISPLAY;
+    }
     ReadEnum("hdr", "mode", kHdrModes, &r->hdr_mode);
     ReadFloat("hdr", "paper_white", &r->hdr_paper_white);
     ReadFloat("hdr", "peak", &r->hdr_peak);
@@ -1834,19 +1839,12 @@ int ReiPan_ConfigSave(void)
         "spotlights = %s\n"
         "\n"
         "[smoothing]\n"
-        "; Extra presents of each simulated frame, 0..3.  The game keeps its\n"
-        ";   own 30 Hz tick either way -- these are the same frame shown\n"
-        ";   again through a camera interpolated toward it, so 1 gives 60\n"
-        ";   fps of camera motion and no change at all to game speed.\n"
-        ";   Costs one more record and submit per extra frame.\n"
-        "extra_presents = %d\n"
-        "; 0 makes the extras identity copies -- a rendering self-test,\n"
-        ";   not something to play with.\n"
-        "interpolate_camera = %d\n"
-        "; Move the world as well as the eye, so characters and moving\n"
-        ";   objects stop stepping at 30 Hz.  Needs interpolate_camera.\n"
-        ";   Costs one vertex-buffer upload per presented frame.\n"
-        "interpolate_motion = %d\n"
+        "; Pictures drawn a second in play.  Each is drawn by the game itself,\n"
+        ";   with everything moved on to its moment; none is blended.  The\n"
+        ";   game keeps its own 30 Hz tick, and its speed, either way.\n"
+        ";   0 is off, one picture a tick; -1 is the display's own rate.  A\n"
+        ";   room too heavy for it draws every second or third.\n"
+        "picture_rate = %d\n"
         "\n[shadow]\n"
         "; How the projected shadow silhouette is sampled. soft averages a\n"
         ";   3x3 of it; none is the hard single tap the PS2's projected\n"
@@ -1948,9 +1946,7 @@ int ReiPan_ConfigSave(void)
         r->resident_meshes,
         r->resident_textures,
         EnumToName(kLightingModes, r->lighting_mode),
-        r->extra_presents,
-        r->interpolate_presents,
-        r->interpolate_geometry,
+        r->picture_rate,
         EnumToName(kShadowFilters, r->shadow_filter),
         EnumToName(kHdrModes, r->hdr_mode),
         (double)r->hdr_paper_white,
@@ -2101,9 +2097,7 @@ void ReiPan_ConfigApply(void)
     ReiPan_RendererSetAnisotropy(r->anisotropy);
     ReiPan_RendererSetLightingMode(r->lighting_mode);
     ReiPan_RendererSetShadowFilter(r->shadow_filter);
-    ReiPan_RendererSetExtraPresents(r->extra_presents);
-    ReiPan_RendererSetPresentInterpolation(r->interpolate_presents);
-    ReiPan_RendererSetGeometryInterpolation(r->interpolate_geometry);
+    ReiPan_BetweenSetRate(r->picture_rate);
     ReiPan_RendererSetFilmGrain(r->film_grain);
     ReiPan_RendererSetAlphaSharpen(r->alpha_sharpen);
     ReiPan_RendererSetAlphaCutoff(r->alpha_cutoff);
@@ -2188,9 +2182,7 @@ void ReiPan_ConfigCapture(void)
     r->anisotropy = ReiPan_RendererGetAnisotropy();
     r->lighting_mode = ReiPan_RendererGetLightingMode();
     r->shadow_filter = ReiPan_RendererGetShadowFilter();
-    r->extra_presents = ReiPan_RendererGetExtraPresents();
-    r->interpolate_presents = ReiPan_RendererGetPresentInterpolation();
-    r->interpolate_geometry = ReiPan_RendererGetGeometryInterpolation();
+    r->picture_rate = ReiPan_BetweenGetRate();
     r->hdr_mode = ReiPan_RendererGetHdrMode();
     r->hdr_paper_white = ReiPan_RendererGetHdrPaperWhite();
     r->hdr_peak = ReiPan_RendererGetHdrPeak();

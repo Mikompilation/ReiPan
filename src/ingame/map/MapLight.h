@@ -43,6 +43,7 @@ void  MapLightSetPlayerReal(void);      // FF3 0x0011a1f0: MapLightSetPlayerOnly
 void  MapLightMakeRoomReal(GRA3DLIGHTDATA *out, GRA3DLIGHTDATA *src, int sway);
 void  MapDrawPrelightRoom(int buff, int clear);   // FF3 0x0011a3d0: buffer's light set, then its room model prelit (0) or its prelighting cleared (1); MapObjReqMdlRoom
 GRA3DLIGHTDATA *MapLightGetDualWork(int no);      // FF3 0x0011a470: the door blend's set no (0 start, 1 end, 2 current)
+void MapLightDualBetween(float part);             // PC: that blend part of a tick on, for a picture between two
 GRA3DLIGHTDATA *MapLightDualProc(void);           // FF3 0x0011a508: one blend step; the current set
 // FF3 0x0011acb0: starts the door blend from the two rooms' sets at pos
 // (light1's lights fade in); MapDoorModeWait passes the new room first.

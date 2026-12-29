@@ -49,6 +49,7 @@
 #include "system/pad/pad.h"             // pad_wrk (the rumble)
 #include "reipan/gameplay/reipan_haptic_cues.h"     // PC: what the rumble is for
 #include "reipan/os/reipan_rand.h"      // ReiPan_Rand, REIPAN_RAND_MAXF
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "reipan/reipan_memory.h"       // PC: ReiPan_GetHostPointer
 #include "reipan/rendering/reipan_graph3d.h" // PC: ReiPan_Graph3dDrawEffectQuad / DrawGouraudTriangles
 #include "reipan/rendering/reipan_renderer.h" // PC: ReiPan_RendererDrawTexturedTriangles2D
@@ -1087,6 +1088,7 @@ static void EneHitEffectBlurContrastCalc(ENE_HIT_EFFECT_CTRL *pCtrl)
     ENE_DMG_BLUR_CONTRAST_PARAMETER *p = pCtrl->pBlurContrast;
     int   NowTime;
     float Progress;
+    const float ahead = ReiPan_StepAhead();     // PC
 
     if (pCtrl->Counter < p->StartFrame)
     {
@@ -1103,14 +1105,14 @@ static void EneHitEffectBlurContrastCalc(ENE_HIT_EFFECT_CTRL *pCtrl)
     if (NowTime < p->InTime)
     {
         if (p->InTime != 0)
-            Progress = (float)NowTime / (float)p->InTime;
+            Progress = ((float)NowTime + ahead) / (float)p->InTime;
     }
     else if (NowTime >= p->InTime + p->KeepTime)
     {
         if (p->OutTime == 0)
             Progress = 0.0f;
         else
-            Progress = 1.0f - (float)(NowTime - (p->InTime + p->KeepTime)) / (float)p->OutTime;
+            Progress = fmaxf(1.0f - ((float)(NowTime - (p->InTime + p->KeepTime)) + ahead) / (float)p->OutTime, 0.0f);
     }
 
     if (p->BlurOnFlg != 0)
@@ -1365,6 +1367,8 @@ void EneDmgMain(void)
     SLL_CELL *pCell;
     float tx;
     float ty;
+    const int   was_flow = de->flow;            // PC
+    const float was_cnt = (float)de->cnt;
 
     switch (de->flow)
     {
@@ -1505,6 +1509,42 @@ void EneDmgMain(void)
         de->alp = 33;
         de->cntcol = 70;
         break;
+    }
+
+    // PC: between two ticks the ramp this frame drew from is read further on
+    if (ReiPan_StepAhead() != 0.0f)
+    {
+        const float c = was_cnt + ReiPan_StepAhead();
+        float k;
+
+        switch (was_flow)
+        {
+        case 2:
+        case 3:
+            k = fminf(c / (float)SEC1, 1.0f);
+            de->scl = (int)((float)(de->scmx - 1000) * k) + 1000;
+            if (!big)
+                de->rot = (int)((float)(de->rtmx - 1800) * k) + 1800;
+            de->cntcol = (int)((float)(de->ccmx - 70) * k) + 70;
+            de->cntalp = (int)((float)(de->camx - 70) * k) + 70;
+            break;
+        case 4:
+            k = fminf(c / (float)SEC2, 1.0f);
+            de->alp = (u_char)((int)((float)(de->almx - 33) * k) + 33);
+            break;
+        case 6:
+            k = fminf(c / (float)SEC4, 1.0f);
+            de->alp = (u_char)(de->almx - (int)((float)(de->almx - 33) * k));
+            de->cntcol = de->ccmx - (int)((float)(de->ccmx - 70) * k);
+            de->cntalp = de->camx - (int)((float)(de->camx - 70) * k);
+            break;
+        case 7:
+            k = fminf(c / (float)SEC5, 1.0f);
+            de->scl = de->scmx - (int)((float)(de->scmx - 1000) * k);
+            if (!big)
+                de->rot = de->rtmx - (int)((float)(de->rtmx - 1800) * k);
+            break;
+        }
     }
 
     if (de->flow > 1)
@@ -1684,7 +1724,17 @@ void EneDmgParticle(SINGLE_LINK_LIST *pSLL, SLL_CELL *pCell)
 
     AlphaRate = 1.0f;                   // rdata 0x36dedc
     if (pw->SuctionFlg == 0)
-        AlphaRate = (float)(SpreadTime - pw->cnt) / (float)SpreadTime;
+        AlphaRate = fmaxf((float)(SpreadTime - pw->cnt) - ReiPan_StepAhead(), 0.0f) / (float)SpreadTime;    // PC: ahead
+
+    // PC: the bloom a part of a frame on (the flight: EneDmgParticleSuctionOne)
+    if (ReiPan_StepAhead() != 0.0f && pw->flow < 5)
+    {
+        for (i = 0; i < pw->Num; i++)
+        {
+            if (pw->particle[i].racc > 0.004f)
+                pw->particle[i].rrad += pw->particle[i].racc * ReiPan_StepAhead();
+        }
+    }
 
     Vector2Rot(cam_dir, &rot_x, &rot_y);
     for (i = 0; i < pw->Num; i++)
@@ -1793,7 +1843,7 @@ static void EneDmgParticleOneDraw(ENEDMG_PARTICLE_ONE *pOne, float rot_x, float 
     WakkaAlpha = 0.0f;
     if (pOne->anm_count >= 0)
     {
-        float n = (float)pOne->anm_count;
+        float n = (float)pOne->anm_count + ReiPan_StepAhead();      // PC: ahead
 
         if (pOne->anm_count < 18)
         {
@@ -2011,6 +2061,19 @@ static int EneDmgParticleSuctionOne(ENEDMG_PARTICLE_ONE *pOne, float *StartPos, 
         pOne->ralp = 0.0f;
         if (ret == 0)
             ret = 1;
+    }
+
+    // PC: between two ticks, where the clock is a part of its step further on
+    if (ReiPan_StepAhead() != 0.0f && ret == 0)
+    {
+        s = Vu0Sinf(((cnt + (pOne->cnt_f - cnt) * ReiPan_StepAhead()) * pi_2) / 90.0f);
+        f2 = 1.0f - sqrtf(fabsf(1.0f - s * s));
+        PosRate = f2 * L;
+        pOne->rrad = Vu0Sinf((f2 + 1.0f) * pi_2) * pOne->rrad_max;
+        pOne->rrot += (pOne->rot_spd * f2 * LengthDiv6 * 135.0f / 5.0f) / L * ReiPan_StepAhead();
+        pOne->rpos[0] = StartPos[0] + (SubVec[0] * PosRate) / L;
+        pOne->rpos[1] = StartPos[1] + (SubVec[1] * PosRate) / L;
+        pOne->rpos[2] = StartPos[2] + (SubVec[2] * PosRate) / L;
     }
     return ret;
 }
@@ -2504,7 +2567,7 @@ static void EneDmgLargeHitCtrlMain(void)
             continue;
         }
 
-        t = (float)pLargeHit->NowFrame / (float)pLargeHit->AllFrame;
+        t = fminf(((float)pLargeHit->NowFrame + ReiPan_StepAhead()) / (float)pLargeHit->AllFrame, 1.0f);   // PC: ahead
         pLargeHit->CenterPos[2] = -pLargeHit->MoveDist * t;
         pLargeHit->CenterRgba[3] = (u_char)(int)((float)pLargeHit->InitCenterAlpha * (1.0f - t));
         pLargeHit->OutsideRgba[3] = (u_char)(int)((float)pLargeHit->InitOutsideAlpha * (1.0f - t));

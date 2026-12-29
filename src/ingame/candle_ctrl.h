@@ -77,6 +77,7 @@ public:
     /* 0x20 */ int   grade;                     // grade drawn on layer 0 (the old one while changing)
 
 private:
+    void DrawAhead(float p);                    // PC: the picture a part p of a tick later
     void FurnReset();                           // FF3 0x0013cb98
     int IsActive();                             // FF3 0x0013cfc8
 };

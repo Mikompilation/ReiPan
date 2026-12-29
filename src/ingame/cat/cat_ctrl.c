@@ -676,7 +676,7 @@ void CatPlyrHitCheck(float r, int area, float *pos, float *pos_old)
     CAT_WRK      *cat;
     sceVu0FVECTOR j, ang, v;
     sceVu0FMATRIX m;
-    float         rot[4];
+    float         rot[4] = {};          // PC: as PlyrCameraPlyrPush: x and z are never set
     float         d_new, d_old;
     s_char        i;
 
@@ -1781,6 +1781,36 @@ static void CatMain(void)
             }
         }
         CatVisibleCheck(w);
+    }
+}
+
+// PC: not in FF3. Between two ticks (ReiPan_StepMoving) the cats' pose and watch
+// go on. They have no other movement: they are put where they are.
+
+void CatMainBetween(void)
+{
+    for (s_char i = 0; i < CAT_NUM; i++)
+    {
+        CAT_WRK *w = CatGetWrk(i);
+
+        if (w->loaded == 0 || w->visible == 0)
+            continue;
+        w->mdl->UpdateMatrix();
+        w->mdl2->UpdateMatrix();
+        CatWatchMain(w, (w->eye_pos_on != 0) ? w->eye_pos : nullptr);
+    }
+}
+
+// PC: the accessory is stepped as it is drawn; before the cat moves (AcsModel).
+
+void CatAcsBetween(void)
+{
+    for (s_char i = 0; i < CAT_NUM; i++)
+    {
+        CAT_WRK *w = CatGetWrk(i);
+
+        if (w->loaded != 0 && w->visible != 0 && w->acs != nullptr)
+            w->acs->StepBetween();
     }
 }
 

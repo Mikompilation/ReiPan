@@ -52,7 +52,6 @@ struct ProfileFrame
     uint64_t counters[REIPAN_PROFILER_COUNTER_COUNT]{};
     uint64_t vblank_wait_ticks = 0;
     uint64_t gpu_idle_wait_ticks = 0;
-    uint64_t present_wait_ticks = 0;
     int gpu_idle_waits = 0;
     int swapchain_acquire_attempts = 0;
     int swapchain_unavailable = 0;
@@ -156,7 +155,7 @@ void ReportStutterFrame(uint64_t frame_ticks, uint64_t workload_ticks,
                  "roomload %7.2f  roominit %7.2f  roomfurn %7.2f  "
                  "roommdl %7.2f  roomreg %7.2f  "
                  "rupload %7.2f  rrecord %7.2f  racquire %7.2f  "
-                 "rsubmit %7.2f  gpuidle %7.2f  pwait %7.2f | %s\n",
+                 "rsubmit %7.2f  gpuidle %7.2f | %s\n",
                  (unsigned long long)g_stutter_frame_index, workload_ms,
                  frame_ms,
                  (double)g_frame.phase_ticks[REIPAN_PROFILE_SGD_CPU] * scale,
@@ -175,7 +174,6 @@ void ReportStutterFrame(uint64_t frame_ticks, uint64_t workload_ticks,
                  (double)g_frame.phase_ticks[REIPAN_PROFILE_RENDERER_ACQUIRE] * scale,
                  (double)g_frame.phase_ticks[REIPAN_PROFILE_RENDERER_SUBMIT] * scale,
                  (double)g_frame.gpu_idle_wait_ticks * scale,
-                 (double)g_frame.present_wait_ticks * scale,
                  g_frame_note);
     SDL_CloseIO(io);
 }
@@ -257,14 +255,7 @@ void RecordFrame(uint64_t frame_end)
         renderer_start - g_frame.start_counter;
     const uint64_t game_cpu_ticks = pre_renderer_ticks > vblank_ticks
         ? pre_renderer_ticks - vblank_ticks : 0;
-    /* The frame-smoothing waits are wall time the renderer chose to spend
-     * doing nothing, so they are not renderer work.  Same treatment as the
-     * V-blank wait above. */
-    const uint64_t renderer_wall_ticks = frame_end - renderer_start;
-    const uint64_t renderer_ticks =
-        renderer_wall_ticks > g_frame.present_wait_ticks
-            ? renderer_wall_ticks - g_frame.present_wait_ticks
-            : 0;
+    const uint64_t renderer_ticks = frame_end - renderer_start;
 
     AddMetric(PROFILE_METRIC_FRAME, frame_end - g_frame.start_counter);
     AddMetric(PROFILE_METRIC_WORKLOAD, game_cpu_ticks + renderer_ticks);
@@ -439,14 +430,6 @@ void ReiPan_ProfilerRecordGpuIdleWait(uint64_t wait_ticks)
     {
         g_frame.gpu_idle_wait_ticks += wait_ticks;
         g_frame.gpu_idle_waits++;
-    }
-}
-
-void ReiPan_ProfilerRecordPresentWait(uint64_t wait_ticks)
-{
-    if (g_frame.start_counter != 0)
-    {
-        g_frame.present_wait_ticks += wait_ticks;
     }
 }
 

@@ -40,6 +40,7 @@ int scePadEnd(void);
 int scePadPortOpen(int port, int slot, void *addr);
 int scePadPortClose(int port, int slot);
 int scePadRead(int port, int slot, unsigned char *rdata);
+int ReiPan_PadReadPartial(int port, unsigned char *rdata);   /* PC: libpad.cpp */
 int scePadGetState(int port, int slot);
 int scePadGetReqState(int port, int slot);
 int scePadInfoAct(int port, int slot, int actno, int term);

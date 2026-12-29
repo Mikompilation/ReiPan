@@ -945,48 +945,6 @@ void ReiPan_RendererDrawBillboardTriangles(const sceGsTex0 *tex0,
                                            int depth_test,
                                            float ndc_z_bias = 0.0f,
                                            bool gs_modulate_rgb = false);
-/* Ties the screen-space draws queued until ReiPan_RendererEndAnchor() to one
- * point in the world: the sprites an effect lays out in 2D around a projected
- * position -- halos, torch fire and smoke, lens-flare ghosts.  Under frame
- * smoothing a present whose camera is not the frame's moves the draws by
- * however far the point moves on screen, as the world around them does;
- * without it they stay where the frame's camera put them and jump about
- * against a world drawn at the display rate.  (The clip-space bridges above
- * follow by themselves.)  A no-op before a perspective camera is installed or
- * for a point behind the eye.
- *
- * `clip` is the point through the camera's matWorldClipObject (z ignored) --
- * NOT matWorldClipPolygon, the GS guard-band volume most effect code projects
- * with, whose x and y are 6x and 8x smaller.  `gain` scales the step: a lens
- * flare's ghosts sit on the line from the light through the screen centre, so
- * a ghost at (1 + scale) of the light's offset moves (1 + scale) times as far.
- * The ScreenAnchor form takes the point where the sprite is actually drawn:
- * (x, y) in the same 640x448 frame pixels the quad bridges take, and its view
- * depth (clip w, which both volumes share). */
-void ReiPan_RendererBeginAnchor(const float *clip, float gain = 1.0f);
-void ReiPan_RendererBeginScreenAnchor(float x, float y, float view_depth);
-void ReiPan_RendererEndAnchor(void);
-/* The same for the GS SCISSOR box of the draws queued until
- * ReiPan_RendererEndScissorAnchor(): gra3dMirror.c's box around the mirror,
- * which the CPU fits to the frame's camera.  Under an in-between camera the
- * box moves with the mirror rather than leaving an edge of it unreflected.
- * `clip` as for BeginAnchor, through the camera live when it is called. */
-void ReiPan_RendererBeginScissorAnchor(const float *clip);
-void ReiPan_RendererEndScissorAnchor(void);
-/* The same for the sky grid (effect_oth.c EffSoraDrawSub), which is not
- * projected through the scene's camera: a camera-centred grid turned by the
- * camera's yaw and pitch and projected through a fixed-FOV matrix of its own.
- * Frame smoothing turns the sky's camera by however far the scene's has
- * turned.
- *
- * Once a frame, before the grid: `rotation` is the sky's world-aligned ->
- * sky-view rotation (RotX x RotY, no projection), `screen` its view->screen
- * matrix, and frame_x / frame_y what comes off a GS pixel position to put it
- * in the 640x448 frame.  Then the grid's draws between Begin and End. */
-void ReiPan_RendererSetSkyCamera(const float *rotation, const float *screen,
-                                 float frame_x, float frame_y);
-void ReiPan_RendererBeginSkyLayer(void);
-void ReiPan_RendererEndSkyLayer(void);
 /* Host shadow of the GS TEST register's alpha-test fields (ATE / ATST / AREF /
  * AFAIL).  The GS held these as global state until something wrote the register
  * again, so this is a plain "last value wins" store; mesh draws snapshot it as
@@ -1010,102 +968,22 @@ void ReiPan_RendererSetGsScissorRegister(unsigned long long scissor);
 void ReiPan_RendererSet3DViewProjection(const float *view,
                                         const float *projection);
 
-/* ---- Camera reprojection (frame-rate decoupling) -------------------------
- *
- * The game simulates at a fixed 30 Hz and has no delta time anywhere, so extra
- * presented frames cannot come from ticking it faster.  They come from
- * re-aiming the frame that has already been queued: every 3D draw stores its
- * own model matrix beside the MVP it was given, and vertices are model-space
- * with the transform in a uniform, so a second camera costs one matrix product
- * per draw and no vertex work.
- *
- * All three take/return row-major 4x4s in the renderer's row-vector convention
- * (p' = p * M), the same shape ReiPan_RendererSet3DViewProjection() wants. */
+/* The refresh rate of the display the window is on. */
+float ReiPan_RendererDisplayRefresh(void);
 
-/* Non-zero once two consecutive logical frames have set a 3D camera, i.e. once
- * there is something to interpolate between. */
-int ReiPan_RendererHavePreviousCamera(void);
+/* Time spent so far waiting for the display to give an image back, in
+ * performance-counter units.  It only grows. */
+uint64_t ReiPan_RendererDisplayWait(void);
 
-/* Blend the previous logical frame's camera toward the current one, t in
- * [0,1] (0 = previous, 1 = current).  The orientation is slerped and the eye
- * position lerped, so a turning camera does not shear.  Returns non-zero and
- * fills `view` / `projection` on success. */
-int ReiPan_RendererBlendCameraFromPrevious(float t, float *view,
-                                           float *projection);
+/* The frame about to be drawn is not to be shown: another takes its place. */
+void ReiPan_RendererDropFrame(void);
 
-/* Re-aim every 3D draw already queued this frame at a different camera, and
- * install it as the live one.  Screen-space draws and shadow casters are left
- * alone -- the first have no model matrix, the second belong to the shadow map.
- * Returns the number of draws rewritten. */
-int ReiPan_RendererReprojectDraws(const float *view, const float *projection);
-
-/* Present the current frame's draw list again, re-recorded through whatever
- * camera is installed now.  ReiPan_RendererEndFrame() has to have presented the
- * frame first -- this replays the buffers that frame's upload stage filled and
- * refills nothing -- so the sequence for an in-between frame is EndFrame(),
- * then blend, reproject and repeat.  The shadow map, the GS block captures and
- * the pause/photo stills are the real frame's and are reused, not retaken.
- * Returns non-zero if a frame reached the swapchain. */
-int ReiPan_RendererRepeatPresent(void);
-
-/* ---- Frame smoothing ------------------------------------------------------
- *
- * Extra presents of every logical frame, 0..3.  The game keeps simulating at
- * its own rate -- it has no delta time and cannot be ticked faster -- so these
- * are the same frame put on screen again, each through a camera interpolated
- * from the previous logical frame's toward this one's.  The in-betweens are
- * presented first and the frame's own camera last, spread over the tick; the
- * time comes out of the wait the game was going to do anyway, so the tick
- * still takes as long as the game asked for.
- *
- * With interpolation off the extras are identity copies of the real present
- * instead.  That is the check that the renderer survives a second record pass
- * at all -- a separate question from what camera an in-between should use --
- * and every copy must come out pixel-identical.
- *
- * The presents per logical frame actually achieved show up in the profiler
- * summary beside the two FPS figures. */
-void ReiPan_RendererSetExtraPresents(int extra);
-int ReiPan_RendererGetExtraPresents(void);
-
-/* The most extra presents the display can show, 0..3: one less than its
- * refreshes in a tick, so 1 at 60 Hz, 2 at 90 and 3 from 120 up, and 0 while
- * the game waits a single field.  A larger setting is clamped to this, and a
- * tick whose own work leaves no room for them gets fewer. */
-int ReiPan_RendererGetMaxExtraPresents(void);
-void ReiPan_RendererSetPresentInterpolation(int enable);
-int ReiPan_RendererGetPresentInterpolation(void);
-
-/* World units the eye moved between the last two logical frames' cameras, or
- * negative when smoothing did not have a camera pair to interpolate.  Zero is
- * the expected reading in a fixed-angle room: a camera that did not move makes
- * every in-between identical to the real frame, so smoothing is working and
- * has nothing to show.  Reported beside the FPS figures. */
-float ReiPan_RendererGetCameraMotion(void);
-
-/* The second half of an in-between: move the world as well as the eye.
- *
- * A reprojected camera does not move anything the camera is looking at, so
- * with it smoothed the remaining 30 Hz cue is character and object motion.
- * This blends that too, in the two places the engine keeps it -- the per-draw
- * transform of a rigidly bound block, and the streamed vertices of a block the
- * CPU has already skinned into world space.
- *
- * It costs a vertex-buffer upload per present, where camera-only smoothing
- * costs none, so `Renderer upload` in the profiler follows `present/frame`
- * with this on.  It rides on Interpolate camera and needs a previous frame
- * whose draw list still corresponds to this one's; where it does not, those
- * draws fall back to camera-only smoothing rather than to anything wrong. */
-void ReiPan_RendererSetGeometryInterpolation(int enable);
-int ReiPan_RendererGetGeometryInterpolation(void);
-
-/* Share of this frame's 3D draws whose geometry is being blended, 0..1, or
- * negative when geometry smoothing had nothing to work with.  The companion to
- * ReiPan_RendererGetCameraMotion(): "--" means off or no corresponding
- * previous frame, a low figure means the draw list keeps changing shape, and a
- * high one means the world is interpolating.  Reported beside the FPS
- * figures. */
-float ReiPan_RendererGetGeometryCoverage(void);
+/* A tick begins; `keep` when it may be drawn again, by the frames between
+ * BeginRepeat and EndRepeat.  Those find the captures (CaptureGsBlock, work
+ * frames) as the tick found them, and leave them as the tick left them. */
+void ReiPan_RendererBeginTick(int keep);
+void ReiPan_RendererBeginRepeat(void);
+void ReiPan_RendererEndRepeat(void);
 
 /* GS fogging, standing in for the VU1 fog block gra3dApplyFog() uploads and
  * the FOGCOL register gra3dSetFogColor() writes.  Also "last value wins":
@@ -1183,10 +1061,8 @@ void ReiPan_RendererCountTextureCapture(void);
 void ReiPan_RendererCountSkippedTextureUpload(void);
 void ReiPan_RendererCountTextureReplay(void);
 /* Names what the next ReiPan_RendererBeginMeshStream() draws -- the SGD unit
- * it decodes, the same address every tick while the model is loaded -- so the
- * extra frames can blend that draw with its own last tick rather than guess
- * at its partner.  Taken by the next stream begun, whether or not it starts;
- * NULL (the default) leaves the stream unnamed. */
+ * it decodes -- for what that has to say in the log.  Taken by the next stream
+ * begun, whether or not it starts; NULL (the default) leaves it unnamed. */
 void ReiPan_RendererSetNextMeshStreamSource(const void *source);
 void ReiPan_RendererAppendMeshTriangle(
     unsigned int stream,

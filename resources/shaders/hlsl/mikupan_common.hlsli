@@ -87,11 +87,8 @@ cbuffer MikuPanUniforms : register(b0, REIPAN_UNIFORM_SPACE)
     // MikuPanFixClipZ() converts.  x = 1: already the host's reversed z,
     // passed through untouched -- the world-space billboard bridges rebuild
     // their depth that way so it is not lost to the conversion (see
-    // MikuPanFixClipZ()).  y = 1: mvp carries the vertices from the camera
-    // the CPU placed them with to this present's -- an effect billboard or
-    // an anchored effect sprite under frame smoothing's in-between camera
-    // (DrawCommand::follow); 0 leaves them as queued.  zw spare.  Appended
-    // for the same reason as uAlphaTest.
+    // MikuPanFixClipZ()).  yzw spare.  Appended for the same reason as
+    // uAlphaTest.
     float4 uClipZ;
 
     // Projected-shadow receiver culling, per cast shadow -- what the ROM's
@@ -345,8 +342,7 @@ float MikuPanQuantizeGsFog(float f)
  *
  * Evaluating the ramp at float precision instead makes the blend a continuous
  * function of view depth, so anything that moves that depth a little moves the
- * fog with it: sub-unit camera motion, and the per-subframe rewrite of the mvp
- * that ReprojectDrawsAt() does, both show up as the fog level sliding around,
+ * fog with it: sub-unit camera motion shows up as the fog level sliding around,
  * with neighbouring surfaces trading places in the depth cue it gives, where
  * the hardware sat still.  floor() in GS units restores that.
  *

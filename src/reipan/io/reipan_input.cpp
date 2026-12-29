@@ -7,6 +7,7 @@
 #include "reipan_haptics.h"
 #include "reipan_paths.h"
 #include "../os/reipan_host.h"
+#include "../os/reipan_step.h"
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
@@ -405,47 +406,46 @@ static int OpenGamepad(void)
     return SelectGamepad();
 }
 
-// Move each stick's digital contribution one step toward what its keys are
-// asking for.  Both keys down, or neither, decays to centre — the same "no
-// clear direction" answer the old either/or test gave.
+// Where a stick's digital contribution is after `share` of an update: one step
+// toward what its keys are asking for.  Both keys down, or neither, decays to
+// centre — the same "no clear direction" answer the old either/or test gave.
+// A stick without a ramp is where its keys say at once, however small the share.
+static float StickRampAfter(int i, float share)
+{
+    const bool                     *keys = SDL_GetKeyboardState(0);
+    const ReiPan_InputStickBinding *b = &s_sticks[i];
+    const int   neg = SourceHeld(&b->neg, keys);
+    const int   pos = SourceHeld(&b->pos, keys);
+    const float target = (float)(pos - neg);
+    float       ramp = s_stick_ramp[i];
+    float       step;
+
+    if (b->ramp_frames <= 1)
+    {
+        return target;
+    }
+    step = share / (float)b->ramp_frames;
+
+    if (ramp < target)
+    {
+        ramp += step;
+        return ramp > target ? target : ramp;
+    }
+    if (ramp > target)
+    {
+        ramp -= step;
+        return ramp < target ? target : ramp;
+    }
+    return ramp;
+}
+
 static void AdvanceStickRamps(void)
 {
-    const bool *keys = SDL_GetKeyboardState(0);
-    int         i;
+    int i;
 
     for (i = 0; i < REIPAN_PAD_STICK_COUNT; i++)
     {
-        const ReiPan_InputStickBinding *b = &s_sticks[i];
-        int   neg = SourceHeld(&b->neg, keys);
-        int   pos = SourceHeld(&b->pos, keys);
-        float target = (float)(pos - neg);
-        float step;
-
-        if (b->ramp_frames > 1)
-        {
-            step = 1.0f / (float)b->ramp_frames;
-        }
-        else
-        {
-            step = 1.0f;
-        }
-
-        if (s_stick_ramp[i] < target)
-        {
-            s_stick_ramp[i] += step;
-            if (s_stick_ramp[i] > target)
-            {
-                s_stick_ramp[i] = target;
-            }
-        }
-        else if (s_stick_ramp[i] > target)
-        {
-            s_stick_ramp[i] -= step;
-            if (s_stick_ramp[i] < target)
-            {
-                s_stick_ramp[i] = target;
-            }
-        }
+        s_stick_ramp[i] = StickRampAfter(i, 1.0f);
     }
 }
 
@@ -483,6 +483,17 @@ void ReiPan_InputUpdate(void)
     ReiPan_GameMousePoll();     /* after the menus: they have the mouse first */
     ReiPan_GyroPoll();
     AdvanceStickRamps();
+}
+
+// The renderer hands the events on, the mouse's and the gyro's too, when it
+// begins a picture; the keys and the pad are read where they are asked for.  The
+// polls above turn clicks and travel into what the tick gets, so they stay out.
+void ReiPan_InputUpdatePartial(void)
+{
+    if (ReiPan_InputInit() != 0)
+    {
+        ReiPan_HostPumpEvents();
+    }
 }
 
 int ReiPan_InputGetGamepadCount(void)
@@ -635,6 +646,7 @@ unsigned char ReiPan_InputStickValue(int index)
 {
     int analog_value = 127;
     int digital_value = 127;
+    float ramp;
 
     if (index < 0 || index >= REIPAN_PAD_STICK_COUNT || s_suppressed != 0)
     {
@@ -651,9 +663,11 @@ unsigned char ReiPan_InputStickValue(int index)
 
     // The ramp is signed -1..+1; 32767 rather than 32768 on the negative side
     // keeps AxisToPs2 symmetric about 127.
-    if (s_stick_ramp[index] != 0.0f)
+    ramp = ReiPan_StepIsPartial() ? StickRampAfter(index, ReiPan_StepShare())
+                                  : s_stick_ramp[index];
+    if (ramp != 0.0f)
     {
-        digital_value = AxisToPs2((int)(s_stick_ramp[index] * 32767.0f));
+        digital_value = AxisToPs2((int)(ramp * 32767.0f));
     }
 
     return (unsigned char)((AbsInt(analog_value - 127) >= AbsInt(digital_value - 127))

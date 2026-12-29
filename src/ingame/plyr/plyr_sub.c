@@ -57,6 +57,7 @@
 #include "reipan/gameplay/reipan_over_shoulder.h"   // PC: the over-the-shoulder camera, the first-person view
 #include "reipan/io/reipan_game_mouse.h"   // PC: the mouse aims the Camera Obscura
 #include "reipan/io/reipan_gyro.h"         // PC: and so does a gamepad's gyro
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Callees in runs whose file is not settled yet (unassigned@ in tus.json).
@@ -851,6 +852,23 @@ void PlyrMdlDraw(PLYR_WRK *plyr, u_int pass)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: not in FF3. What she wears and holds is stepped as it is drawn: in a
+// picture between two ticks, before she moves (AcsModel::StepBetween).
+
+void PlyrAcsBetween(void)
+{
+    PLYR_WRK *plyr = ingame_wrk.plyr_wrk;
+
+    if (plyr->_2e4 == 0)
+        return;
+    for (int i = 0; i < 4; i++)
+    {
+        if (plyr->acs_mdl[i] != nullptr)
+            static_cast<AcsModel *>(plyr->acs_mdl[i])->StepBetween();
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // The current player model's per-frame update (PlayerMain's last call):
 // skipped with lock 6 or no model in use. Outside the viewfinder and with
 // _0e0 bit 0 clear the model also runs CharPlayerModel::FootIk and plyr_mdl.c's
@@ -1518,6 +1536,10 @@ int PlyrOnMapDirObj(void)
     return obj0 != nullptr || obj1 != nullptr;
 }
 
+// PC: the stick's direction in the last tick (10: let go), and its turn since.
+static float plyr_stick_tick = 10.0f;
+static float plyr_stick_since;
+
 // ──────────────────────────────────────────────────────────────────────
 // PlyrNormalCtrl's move direction (the camera-relative control): the stick
 // angle (PlyrGetStickAngle; mode 11 keeps 10 = none) through the camera's
@@ -1560,6 +1582,16 @@ void PlyrMoveDirCtrl(void)
     if (ingame_wrk.plyr_wrk->mode != PLYR_MODE_11)
         ang = PlyrGetStickAngle();
     PlyrMoveSpeedCtrl(ang);
+
+    // PC: how far the stick has turned since the tick, for PlyrTurnStart
+    if (!ReiPan_StepMoving())
+        plyr_stick_tick = ang;
+    plyr_stick_since = 0.0f;
+    if (ang != 10.0f && plyr_stick_tick != 10.0f)
+    {
+        plyr_stick_since = ang - plyr_stick_tick;
+        RotLimitChk(&plyr_stick_since);
+    }
 
     // PC: under the over-the-shoulder camera the stick is relative to its
     // heading, not to the line from the camera to the player (which the
@@ -1802,6 +1834,7 @@ void PlyrFinderMoveCtrl(void)
     if ((ingame_wrk.plyr_wrk->flags & PLYR_FLG_8000000) != 0)
         turn *= 0.600000024f;
     turn *= GetFrameTimeScale();
+    turn *= ReiPan_StepMove();          // PC: here, not with the mouse's (PlyrMoveUpdate)
 
     // PC: the mouse and the gyro aim too, inside the same limits as the stick
     // (the hold below, the pitch range further down).
@@ -2023,7 +2056,8 @@ float PlyrGetStickAngle(void)
             ang  = GetStickRot(2);
             keep = ang;
             // FF3 compares in double with (double)0.017453292f
-            if (fabsf(ang - plyr_stick_angle) < 0.0174532924f)
+            // PC: a share of it for a share of a tick, or a slow turn waits for the tick
+            if (fabsf(ang - plyr_stick_angle) < 0.0174532924f * ReiPan_StepMove())
             {
                 ang  = plyr_stick_angle;
                 keep = plyr_stick_angle;
@@ -2119,6 +2153,19 @@ void PlyrMoveUpdate(void)
 {
     PLYR_WRK *plyr = ingame_wrk.plyr_wrk;
     float     step = PlyrGaugeTimeStep(GetAlbumSaveDisp());
+    float     turn_step = step;         // PC
+    int       keep_cb;                  // PC
+    sceVu0FVECTOR heading;              // PC: rot, for the move
+    sceVu0FVECTOR from;                 // PC
+    const int     part = ReiPan_StepMoving() && ReiPan_StepMove() > 0.0f;   // PC
+
+    // PC: between two ticks PlyrFinderMoveCtrl has scaled its turn, but for the
+    // mouse's and the gyro's part, which is all there already; and the yaw of a
+    // blend that the last tick ended is still in the pose, not in rot.
+    if (ReiPan_StepMoving() && (plyr->flags & PLYR_FLG_800000) != 0)
+        turn_step = PlyrGaugeTickStep(GetAlbumSaveDisp());
+    keep_cb = ReiPan_StepMoving()
+              && static_cast<GameMotionModel *>(plyr->mdl)->mot->GetBoneMotion()->BlendJustEnded();
 
     static_cast<GameAnimeModel *>(ingame_wrk.plyr_wrk->mdl)->SetAnimeSpeed(step);
     PlyrMotMoveGet();
@@ -2126,14 +2173,26 @@ void PlyrMoveUpdate(void)
         && plyr->move_rot[1] != 10.0f)
         RotVectorZXY(plyr->move, plyr->move, plyr->move_rot);
 
-    sceVu0ScaleVector(plyr->turn, plyr->turn, step);
+    sceVu0ScaleVector(plyr->turn, plyr->turn, turn_step);   // PC: step
     if (ingame_wrk.plyr_wrk->mode != PLYR_MODE_DOOR && (ingame_wrk.plyr_wrk->_0e0 & 0xf) == 0)
     {
-        sceVu0AddVector(plyr->rot, plyr->rot, plyr->turn_cb);
+        if (!keep_cb)                   // PC
+            sceVu0AddVector(plyr->rot, plyr->rot, plyr->turn_cb);
         sceVu0AddVector(plyr->rot, plyr->rot, plyr->turn);
     }
     RotLimitChk(&plyr->rot[1]);
-    RotVectorZXY(plyr->move, plyr->move, plyr->rot);
+    sceVu0CopyVector(heading, plyr->rot);
+    if (keep_cb)                        // PC
+    {
+        sceVu0AddVector(heading, heading, plyr->turn_cb);
+        RotLimitChk(&heading[1]);
+    }
+    RotVectorZXY(plyr->move, plyr->move, heading);          // PC: rot
+
+    // PC: between two ticks the walls get the whole step (PlyrMapPosShare)
+    sceVu0CopyVector(from, plyr->pos);
+    if (part && plyr->mode != PLYR_MODE_5 && MapLoadCheckLoadNow() == 0)
+        sceVu0ScaleVector(plyr->move, plyr->move, 1.0f / ReiPan_StepMove());
 
     sceVu0CopyVector(plyr->pos_old, plyr->pos);
     sceVu0CopyVector(plyr->move_old, plyr->move_last);
@@ -2161,6 +2220,9 @@ void PlyrMoveUpdate(void)
             PlyrMapPosUpdate();
         }
     }
+
+    if (part)                           // PC
+        PlyrMapPosShare(from, ReiPan_StepMove());
 
     // FF3: v - v for each
     sceVu0SubVector(plyr->turn, plyr->turn, plyr->turn);
@@ -2332,6 +2394,14 @@ void PlyrTurnStart(float dir, PLYR_WRK *plyr)
         sgn = (0.0f < d) ? 1.0f : -1.0f;
         ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x3f800;
         cur->turn[1] = (lim < fabsf(d)) ? lim * sgn : d;
+        if (ReiPan_StepMoving() && ReiPan_StepMove() > 0.0f)
+        {
+            // PC: between two ticks (PlyrMoveUpdate takes the share of turn):
+            // the share of what the tick left to turn, but all of what the stick
+            // has turned since, which is a share already; no faster than a tick
+            t = d + plyr_stick_since * (1.0f / ReiPan_StepMove() - 1.0f);
+            cur->turn[1] = (lim < fabsf(t)) ? lim * ((0.0f < t) ? 1.0f : -1.0f) : t;
+        }
         RotLimitChk(&cur->turn[1]);
         return;
     }
@@ -2404,7 +2474,7 @@ void PlyrQuickTurnCtrl(PLYR_WRK *plyr)
     u_long f2;
     float  add;
 
-    if (plyr->_000 <= step)
+    if (plyr->_000 <= PlyrGaugeTickStep(GetAlbumSaveDisp()))    // PC: step
     {
         ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x3f800;
         ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0xf;
@@ -2422,7 +2492,7 @@ void PlyrQuickTurnCtrl(PLYR_WRK *plyr)
         add = 0.0604152419f;
     else
         add = 0.34906584f;
-    ingame_wrk.plyr_wrk->rot[1] += add;
+    ingame_wrk.plyr_wrk->rot[1] += add * ReiPan_StepMove();     // PC: add
     RotLimitChk(&ingame_wrk.plyr_wrk->rot[1]);
 }
 

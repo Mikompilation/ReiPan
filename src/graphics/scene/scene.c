@@ -59,6 +59,7 @@
 #include "system/os/eecdvd.h"           // LoadReq, IsLoadEnd
 #include "system/os/sys_heap.h"         // GetSystemHeapWrkP
 #include "system/os/system.h"           // GetPALMode
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -746,6 +747,60 @@ static void SceneDrawManMdl(SCN_MDL *m);
 static void SceneDrawOtherMdl(SCN_MDL *m);
 static void SceneDrawRoom(SCENE_CTRL *sc);
 
+// PC: not in FF3. A picture between two ticks (FodMoveBetween). Drawing a model
+// steps its cloth and hair, so first each does the tick's own step, then the scene
+// goes the share on and they do that much from there (SceneMdlPose). A man
+// model's points are read before it is posed, a frame behind: they are again.
+static void SceneMdlTickStep(SCN_MDL *row, int num, float ahead)
+{
+    for (int i = 0; i < num; i++)
+    {
+        SCN_MDL    *m   = &row[i];
+        SceneModel *mdl = m->mdl;
+        const float at  = m->sc->fod_ctrl.float_now_frame - 1.0f;
+
+        if (mdl == nullptr)
+            continue;
+        mdl->SetMatrix(m->sc->world);
+        if (m->mot != nullptr)
+            mdl->SetFrame(at);
+        mdl->UpdateMatrix();
+        for (int k = 0; k < 4 && m->kind == SCN_MDL_MAN; k++)
+        {
+            if (m->efct[k] != nullptr)
+                m->efct[k]->UpdateMatrix();
+        }
+        if (m->kind == SCN_MDL_MAN && m->mot != nullptr && at >= 1.0f)
+            mdl->PoseAt(at - 1.0f + ahead);
+    }
+}
+
+static void SceneMdlBetweenBegin(SCENE_CTRL *sc)
+{
+    const float was = sc->fod_ctrl.float_now_frame;
+    FOD_CTRL    fc  = sc->fod_ctrl;
+
+    FodMoveBetween(&fc, sc->scene_no, ReiPan_StepShare());
+    SceneMdlTickStep(sc->door_mdl, sc->door_num, 0.0f);
+    SceneMdlTickStep(sc->furn_mdl, sc->furn_num, 0.0f);
+    SceneMdlTickStep(sc->item_mdl, sc->item_num, 0.0f);
+    SceneMdlTickStep(sc->man_mdl, sc->man_mdl_num, fc.float_now_frame - was);
+    sc->fod_ctrl = fc;
+}
+
+// UpdateMatrix, in such a picture by the share.
+static void SceneMdlPose(GameModel *mdl)
+{
+    if (!ReiPan_StepIsPartial())
+    {
+        mdl->UpdateMatrix();
+        return;
+    }
+    ReiPan_StepMoveBegin();
+    mdl->UpdateMatrix();
+    ReiPan_StepMoveEnd();
+}
+
 void SceneDraw(SCENE_CTRL *sc, int subtitle)
 {
     sceVu0FVECTOR offset;
@@ -756,6 +811,8 @@ void SceneDraw(SCENE_CTRL *sc, int subtitle)
     MapLoadGetOffsetVector(offset, MapLoadGetBuffID(sc->room_no));
     sceVu0UnitMatrix(sc->world);        // data 0x3293c0
     sceVu0AddVector(sc->world[3], (float *)scene_origin, offset);
+    if (ReiPan_StepIsPartial())         // PC
+        SceneMdlBetweenBegin(sc);
     SceneRenewEnvironment(sc, offset);
 
     for (int i = 0; i < sc->door_num; i++)
@@ -882,7 +939,7 @@ static void SceneDrawManMdl(SCN_MDL *m)
     {
         return;
     }
-    mdl->UpdateMatrix();
+    SceneMdlPose(mdl);                  // PC: UpdateMatrix
     if (m->disp == 0 || m->mdl_alpha == 0)
     {
         return;
@@ -902,7 +959,7 @@ static void SceneDrawManMdl(SCN_MDL *m)
                 continue;
             }
             m->efct[k]->SetAlpha((u_char)m->mdl_alpha);
-            m->efct[k]->UpdateMatrix();
+            SceneMdlPose(m->efct[k]);   // PC: UpdateMatrix
             after[k] = PlyrAcsIsNot2((u_char)m->chr, PlyrGetAcs(m->chr));
             if (after[k] == 0)
             {
@@ -930,8 +987,10 @@ static void SceneDrawManMdl(SCN_MDL *m)
     EneAuraFrameBegin();
     mdl->DrawMdl();
     EneAuraFrameEnd(aura);
-    s = Vu0Sinf((m->aura_wave * 3.1415927f) / 180.0f);     // sdata 0x3720f8 / 0x3720fc
-    EneAuraDraw(aura, (u_char)(int)((float)m->aura_amp * s + (float)m->aura_alpha), m->aura_phase);
+    s = Vu0Sinf(((m->aura_wave + m->aura_wave_speed * ReiPan_StepAhead()) * 3.1415927f) / 180.0f);    // PC: StepAhead
+       // sdata 0x3720f8 / 0x3720fc
+    EneAuraDraw(aura, (u_char)(int)((float)m->aura_amp * s + (float)m->aura_alpha),
+                m->aura_phase + m->aura_speed * ReiPan_StepAhead());     // PC: StepAhead
     m->aura_phase += m->aura_speed;
     if (m->aura_phase > 360.0f)         // sdata 0x372100
     {
@@ -956,7 +1015,7 @@ static void SceneDrawOtherMdl(SCN_MDL *m)
     {
         return;
     }
-    mdl->UpdateMatrix();
+    SceneMdlPose(mdl);                  // PC: UpdateMatrix
     FodSetMyLight(&m->sc->fod_ctrl.fod_light, m->name);
     mdl->DrawMdl();
 }
@@ -1625,7 +1684,8 @@ static void SceneRenewEnvironment(SCENE_CTRL *sc, float *offset)
     gra3dcamSetFov(sc->CameraData.fFov);
     gra3dcamSetClip(SCENE_CLIP_NEAR, SCENE_CLIP_FAR);
     gra3dApplyCamera(nullptr, 1, 1);
-    IngameSndListenerSet(0);
+    if (!ReiPan_StepIsPartial())        // PC
+        IngameSndListenerSet(0);
 }
 
 // ──────────────────────────────────────────────────────────────────────

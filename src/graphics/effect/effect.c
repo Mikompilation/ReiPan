@@ -30,6 +30,7 @@
 #include "ingame/candle_ctrl.h"                 // GetCandleControl
 #include "ingame/plyr/player.h"                 // PlyrGetCurWrk, PLYR_FLG_800000
 #include "ingame/movie_room_menu/prg/movie_projecter.h"     // IsMoviePhase
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -1166,7 +1167,7 @@ float EffectHazeLevelMax(void)
     {
         if (ec->dat.uc8[0] == 0x1b)
         {
-            v = EffHazeLevel((int)ec->cnt);
+            v = EffHazeLevel((float)(int)ec->cnt + ReiPan_StepAhead());
             if (max < v)
                 max = v;
         }

@@ -147,6 +147,8 @@ void EneFlyAnmctrlRelease(ENE_WRK *ene);    // FF3 0x001c03b8: the enemy's flies
 void EraseEneFlyWork(ENE_WRK *ene);     // FF3 0x001c0450: the enemy's flies fade (EJobC19)
 
 void FlyRule(void);                     // FF3 0x001c1110: every moving fly a frame on (EnemyMain, last)
+const float *FlyWrkPlace(int i);        // PC: where fly i is drawn, nullptr: it does not move (the motion log)
+void FlyRuleBetween(void);              // PC: its part of a picture between two ticks (IngameMainBetween)
 void PhotoFlyChk(void);                 // FF3 0x001c1290: moving flies near the player in the viewfinder frame fade (PlyrFinderShotSpots)
 
 #endif /* _INGAME_ENEMY_FLY_CTRL_H */

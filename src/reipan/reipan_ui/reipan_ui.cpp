@@ -1,4 +1,5 @@
 #include "reipan_ui.h"
+#include "../os/reipan_between.h"
 #include "reipan_rml_gamefiles.h"
 #include "reipan_rmlui.h"
 #include "reipan_ui_saves.h"
@@ -229,72 +230,42 @@ void DrawFramePacingMenu()
     ImGui::EndMenu();
 }
 
-/*
- * Frame smoothing.  The game simulates at a fixed rate and has no delta time,
- * so extra frames cannot come from ticking it faster; they come from putting
- * the frame that is already queued on screen again through an interpolated
- * camera.  Turning interpolation off makes the extras identity copies instead,
- * which is the check that the second record pass is sound at all.
- */
-void DrawFrameSmoothingMenu()
+/* Pictures between the game's ticks (reipan_between.h).  Any number can be set
+ * in reipan.ini, picture_rate. */
+void DrawPictureRateMenu()
 {
-    if (!ImGui::BeginMenu("Frame smoothing"))
+    if (!ImGui::BeginMenu("Framerate"))
     {
         return;
     }
 
-    static const char *kLabels[] = {
-        "Off      -  1 present per frame",
-        "1 extra  -  2 presents per frame",
-        "2 extra  -  3 presents per frame",
-        "3 extra  -  4 presents per frame",
-    };
-
-    /* More than the display has refreshes in a tick cannot be seen, so those
-     * rows are shown disabled rather than silently clamped. */
-    const int budget = ReiPan_RendererGetMaxExtraPresents();
-    const int active = ReiPan_RendererGetExtraPresents();
-    for (int extra = 0; extra < (int)(sizeof(kLabels) / sizeof(kLabels[0]));
-         extra++)
+    static const int kRates[] = {0, 60, 90, 120, 144, 165, 240,
+                                 REIPAN_PICTURES_DISPLAY};
+    for (const int rate : kRates)
     {
-        if (ImGui::MenuItem(kLabels[extra], nullptr, active == extra,
-                            extra <= budget))
+        char label[48];
+        if (rate == 0)
         {
-            ReiPan_RendererSetExtraPresents(extra);
+            SDL_strlcpy(label, "Original (30)", sizeof(label));
+        }
+        else if (rate == REIPAN_PICTURES_DISPLAY)
+        {
+            SDL_snprintf(label, sizeof(label), "Unlocked (the display's %.0f)",
+                         (double)ReiPan_RendererDisplayRefresh());
+        }
+        else
+        {
+            SDL_snprintf(label, sizeof(label), "%d", rate);
+        }
+        if (ImGui::MenuItem(label, nullptr, ReiPan_BetweenGetRate() == rate))
+        {
+            ReiPan_BetweenSetRate(rate);
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("At most %d extra: the display refreshes %d times a",
-                        budget, budget + 1);
-    ImGui::TextDisabled("tick.  A tick with no time to spare gets fewer.");
-    ImGui::Separator();
-    bool interpolate = ReiPan_RendererGetPresentInterpolation() != 0;
-    if (ImGui::MenuItem("Interpolate camera", nullptr, &interpolate,
-                        active != 0))
-    {
-        ReiPan_RendererSetPresentInterpolation(interpolate ? 1 : 0);
-    }
-    bool interpolate_geometry =
-        ReiPan_RendererGetGeometryInterpolation() != 0;
-    if (ImGui::MenuItem("Interpolate motion", nullptr, &interpolate_geometry,
-                        active != 0 && interpolate))
-    {
-        ReiPan_RendererSetGeometryInterpolation(interpolate_geometry ? 1 : 0);
-    }
-    ImGui::Separator();
-    ImGui::TextDisabled("The simulation keeps its own rate either way -- the");
-    ImGui::TextDisabled("extra fields come out of the wait the game already");
-    ImGui::TextDisabled("does, so nothing speeds up.  Watch 'present/frame'");
-    ImGui::TextDisabled("in the summary follow this.");
-    ImGui::TextDisabled("With interpolation off the picture must not change.");
-    ImGui::Separator();
-    ImGui::TextDisabled("'Interpolate motion' moves the world as well as the");
-    ImGui::TextDisabled("eye: characters and moving objects stop stepping at");
-    ImGui::TextDisabled("30 Hz.  It re-uploads the vertex buffer once per");
-    ImGui::TextDisabled("present, so 'Renderer upload' rises with the frame");
-    ImGui::TextDisabled("rate -- with it off, upload must stay flat.  Watch");
-    ImGui::TextDisabled("'geo' in the summary: it is the share of 3D draws");
-    ImGui::TextDisabled("that found a matching draw last frame.");
+    ImGui::TextDisabled("The game keeps its own 30 ticks a second.");
+    ImGui::TextDisabled("A room too heavy for the rate draws every");
+    ImGui::TextDisabled("second or third picture of it.");
     ImGui::EndMenu();
 }
 
@@ -1133,10 +1104,19 @@ void MarkSettingsDirty()
 
 void PersistSettingsIfChanged()
 {
+    /* Not for every picture: it compares all the settings there are. */
+    static Uint64 looked = 0;
+    const Uint64 now = SDL_GetTicks();
+    if (looked != 0 && now - looked < 50)
+    {
+        return;
+    }
+    looked = now;
+
     /* Every field is 4 bytes, so the struct has no padding and memcmp is a
      * valid comparison.  The assert is here to fail loudly if a future field
      * breaks that rather than letting the compare read indeterminate bytes. */
-    static_assert(sizeof(ReiPan_ConfigRenderer) == 37 * sizeof(int),
+    static_assert(sizeof(ReiPan_ConfigRenderer) == 35 * sizeof(int),
                   "ReiPan_ConfigRenderer gained padding; compare by field");
     static_assert(sizeof(ReiPan_ConfigTitleScene) ==
                       REIPAN_TITLE_NAME_MAX + 22 * sizeof(int),
@@ -1171,7 +1151,6 @@ void PersistSettingsIfChanged()
     ReiPan_ConfigRumble   rumble_before = reipan_config.rumble;
     ReiPan_ConfigCapture();
 
-    const Uint64 now = SDL_GetTicks();
     if (title_changed ||
         std::memcmp(&before, &reipan_config.renderer, sizeof(before)) != 0 ||
         std::memcmp(&camera_before, &reipan_config.camera,
@@ -2165,7 +2144,7 @@ void DrawGraphicsSettingsMenu()
     ImGui::Separator();
 
     DrawAntiAliasingMenu();
-    DrawFrameSmoothingMenu();
+    DrawPictureRateMenu();
     ImGui::Separator();
 
     ImGui::TextDisabled("Static mesh shading");
@@ -3847,45 +3826,13 @@ void Draw()
     if (ImGui::Begin("ReiPan Performance", nullptr, window_flags))
     {
         const ReiPanProfilerStats &profiler = g_performance_stats.profiler;
-        const float camera_motion = ReiPan_RendererGetCameraMotion();
-        char camera_note[32];
-        if (camera_motion < 0.0f)
-        {
-            /* Smoothing off, or no camera pair yet. */
-            SDL_strlcpy(camera_note, "--", sizeof(camera_note));
-        }
-        else
-        {
-            SDL_snprintf(camera_note, sizeof(camera_note), "%.1f",
-                         (double)camera_motion);
-        }
-        const float geometry_coverage =
-            ReiPan_RendererGetGeometryCoverage();
-        char geometry_note[32];
-        if (geometry_coverage < 0.0f)
-        {
-            /* Motion interpolation off, or no corresponding previous frame. */
-            SDL_strlcpy(geometry_note, "--", sizeof(geometry_note));
-        }
-        else
-        {
-            SDL_snprintf(geometry_note, sizeof(geometry_note), "%.0f%%",
-                         (double)geometry_coverage * 100.0);
-        }
-        /* `cam` is what says whether interpolation has anything to do: 0.0 in
-         * a fixed-angle room is correct, not broken.  `geo` is the same
-         * question for the world -- the share of 3D draws that corresponded to
-         * one last frame, so a low figure means the draw list keeps changing
-         * shape rather than that anything is wrong. */
-        ImGui::Text("Game %.1f FPS | Present %.1f FPS | present/frame %.2f | "
-                    "cam %s/tick | geo %s",
+        ImGui::Text("Game %.1f FPS | Present %.1f FPS | present/frame %.2f",
                     g_performance_stats.game_fps,
                     g_performance_stats.present_fps,
                     g_performance_stats.game_fps > 0.0
                         ? g_performance_stats.present_fps /
                               g_performance_stats.game_fps
-                        : 0.0,
-                    camera_note, geometry_note);
+                        : 0.0);
         if (!g_summary_fps_only)
         {
             DrawPerformanceDetail(profiler);
@@ -3938,12 +3885,7 @@ void RenderDrawData(SDL_GPUCommandBuffer *command_buffer,
 
     ImGui_ImplSDLGPU3_RenderDrawData(ImGui::GetDrawData(), command_buffer,
                                      render_pass);
-    /* The latch is deliberately left set.  ImGui::Render() froze this frame's
-     * draw data and it stays valid until the next NewFrame(), and the backend
-     * re-uploads it from scratch on every PrepareDrawData(), so a logical frame
-     * presented more than once -- a reprojected in-between -- carries the
-     * overlay on each present instead of flashing it at the logical rate.
-     * BeginFrame() is what clears the latch, once per logical frame. */
+    /* BeginFrame() is what clears the latch, once per frame. */
 }
 
 void NoteSettingsChanged()

@@ -94,6 +94,11 @@ void ReiPan_InputShutdown(void);
 // button/stick state — the ramp advances per call, not per wall-clock tick.
 void ReiPan_InputUpdate(void);
 
+/* Between two ticks (reipan_step.h): the devices as they are now, and nothing
+ * used up.  In a partial step ReiPan_InputStickValue(), ReiPan_GameMouseLook()
+ * and ReiPan_GyroLook() then answer for this moment. */
+void ReiPan_InputUpdatePartial(void);
+
 // 1 if logical button `index` (0..15) is currently held by any of its sources.
 int ReiPan_InputButtonHeld(int index);
 

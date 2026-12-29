@@ -131,6 +131,55 @@ template <> void CBlinkSwitchVariable<s_char, 75, 112, 17, 75>::Work();         
 template <> void CPulseVariable<50>::Req(s_char time, short wait, int delay);   // FF3 0x002ba2b0 (CPulseVariable_50_Req)
 template <> void CPulseVariable<50>::Work();                                    // FF3 0x002ba308 (CPulseVariable_50_Work)
 
+// PC: what a widget shows a part 'k' of a frame after its last Work, at the
+// speed that Work left it with (a picture between two ticks; thrown away
+// after). No countdown runs, so one that waits stays where it is.
+static inline float PhotoStepClamp(float v, float lo, float hi)
+{
+    return (v < lo) ? lo : (v > hi) ? hi : v;
+}
+
+template <typename T, int MIN, int MAX>
+static inline void PhotoWrkVarBetween(CWrkVariable<T, MIN, MAX> *v, float k)
+{
+    v->val = (T)PhotoStepClamp((float)v->val + (float)v->delta * k, (float)MIN, (float)MAX);
+}
+
+template <typename T>
+static inline void PhotoFadeVarBetween(CFadeVariable<T> *v, float k)
+{
+    float to  = (float)v->target;
+    float val = (float)v->val + (float)v->speed * k;
+
+    if ((v->speed > 0 && val > to) || (v->speed < 0 && val < to))
+        val = to;
+    v->val = (T)val;
+}
+
+template <int MIN>
+static inline void PhotoPulseBetween(CPulseVariable<MIN> *v, float k)
+{
+    if (v->speed == 0 || v->on != 0 || v->delay > 0)
+        return;
+    v->val = (s_char)PhotoStepClamp((float)v->val + (float)v->speed * k, (float)MIN, 127.0f);
+}
+
+template <typename T, int MIN, int MAX, int TIME, int INIT>
+static inline void PhotoBlinkBetween(CBlinkSwitchVariable<T, MIN, MAX, TIME, INIT> *v, float k)
+{
+    float step = (float)((MAX - MIN) / TIME) * k;
+    float lo   = (float)MIN;
+
+    if ((v->flags & BLINK_SW_ON) == 0)
+    {
+        lo   = (v->val < INIT) ? (float)v->val : (float)INIT;
+        step = -step;
+    }
+    else if ((v->flags & BLINK_SW_UP) == 0)
+        step = -step;
+    v->val = (T)PhotoStepClamp((float)v->val + step, lo, (float)MAX);
+}
+
 float FloatWrap(float a, float b);                                              // FF3 0x002b9fa0
 
 // ──────────────────────────────────────────────────────────────────────
@@ -541,5 +590,16 @@ void HudHpDraw(float x, float y, HUD_HP_WRK *hp, int alpha);         // alpha 0.
 void HudHpSet(HUD_HP_WRK *hp, float rate);
 void HudHpSetNow(HUD_HP_WRK *hp, float rate);
 
+
+// PC: each part's share of a picture between two ticks, k of a frame after its
+// Work (PHOTO_MODE_WRK::Between, EneMark's also from the camera's move).
+void DamageDispBetween(DAMAGE_DISP *d, float k);
+void PhotoGage4bcBetween(PHOTO_WRK_4BC *w, float k);
+void PhotoWrk274Between(PHOTO_WRK_274 *w, float k);
+void FilamentBetween(FILAMENT_WRK *w, float k);
+void HudHpBetween(HUD_HP_WRK *hp, float k);
+void LensBetween(LENS_WRK *w, float k);
+void EneMarkBetweenBegin(void);                         // before the camera moves
+void EneMarkBetween(PHOTO_ENE_MARK *mark, float k);     // after it
 
 #endif /* _INGAME_PHOTO_FNDR_PARTS_H */

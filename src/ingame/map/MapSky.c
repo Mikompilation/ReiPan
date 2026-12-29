@@ -34,6 +34,7 @@
 #include "system/playpss/pss_loop.h"                    // PssLoop*
 
 #include <libgraph.h>                                   // SCE_GS_SET_*
+#include "reipan/replay/reipan_replay.h"         // PC: ReiPan_ReplayValue
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -500,7 +501,13 @@ int MAP_SKY::MovieProc(int skip)
         return 0;
 
     size = 0;
-    if (playPssSetTexPacket(rs, tbp, &size, width, height) == 0)
+    // PC: when the movie ends is the decoder's, so the replay tool has it.
+    int movie[2];
+    movie[0] = playPssSetTexPacket(rs, tbp, &size, width, height);
+    movie[1] = size;
+    ReiPan_ReplayValue(REIPAN_REPLAY_MOVIE, movie, sizeof(movie));
+    size = movie[1];
+    if (movie[0] == 0)
     {
         if (size == 0)
             return 0;

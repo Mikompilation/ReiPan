@@ -90,6 +90,8 @@ static_assert(offsetof(GPHASE_CTRL, root) == 0x8 + sizeof(GPHASE_NODE *), "GPHAS
 extern GPHASE_TREE_DEF gphase_tree_def;         // data 0x327f20
 
 GPHASE_CTRL *GetGPhaseCtrl(void);
+int          GPhaseRunsFine(void);              // PC: not in FF3
+void         GPhaseDrawBetween(void);           // PC: not in FF3
 GPHASE_TREE *GetGPhaseTree(void);
 
 #endif /* _MAIN_GPHASE_H */

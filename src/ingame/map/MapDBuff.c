@@ -19,6 +19,7 @@
 #include "ingame/plyr/plyr_gauge.h"     // PlyrGaugeTimeStep
 #include "ingame/map/MapDoor.h"  // door table, door motion pack
 #include "reipan/reipan_memory.h"       // ReiPan_GetHostPointer
+#include "reipan/os/reipan_step.h"      // PC: the pictures between two ticks
 #include "system/eeiop/cd_file_dat.h"   // D000_PK4
 
 // ──────────────────────────────────────────────────────────────────────
@@ -174,6 +175,13 @@ void CMapDBuff::Draw(int step)
         mdl[0]->mot->GetBoneMotion();    // result unused
         mdl[0]->mot->SetMatrix(matrix);
         mdl[1]->mot->SetMatrix(matrix);
+        if (ReiPan_StepIsPartial())     // PC: as MapPutDraw
+        {
+            ReiPan_StepMoveBegin();
+            mdl[0]->mot->SetMatrix(matrix);
+            mdl[1]->mot->SetMatrix(matrix);
+            ReiPan_StepMoveEnd();
+        }
         ReqMdl(matrix, cur);
         MapLightSetPlayerOnly();
 
